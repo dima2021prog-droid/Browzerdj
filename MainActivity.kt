@@ -1,6 +1,9 @@
 package com.dark.browser
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -62,6 +65,8 @@ import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
@@ -72,6 +77,27 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var downloadsDialog: Dialog? = null
+    private var updateDownloadId: Long = -1L
+    private var updateReceiverRegistered = false
+    private val updateDownloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (id != updateDownloadId) return
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val uri = manager.getUriForDownloadedFile(id)
+            if (uri == null) {
+                toast("Не удалось скачать обновление")
+                return
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Обновление скачано")
+                .setMessage("Файл готов. Android попросит подтвердить установку.")
+                .setNegativeButton("Позже", null)
+                .setPositiveButton("Установить") { _, _ -> installDownloadedUpdate(uri) }
+                .show()
+        }
+    }
 
     private val BG = Color.BLACK
     private val PANEL = Color.parseColor("#141414")
@@ -1118,6 +1144,10 @@ class MainActivity : Activity() {
         window.navigationBarColor = BG
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         blockedCount.set(prefs.getInt("blocked", 0))
+        val updateFilter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(updateDownloadReceiver, updateFilter, Context.RECEIVER_NOT_EXPORTED)
+        else @Suppress("DEPRECATION") registerReceiver(updateDownloadReceiver, updateFilter)
+        updateReceiverRegistered = true
 
         val root = FrameLayout(this)
         root.setBackgroundColor(BG)
@@ -1133,6 +1163,14 @@ class MainActivity : Activity() {
         showHome()
         val data = intent?.dataString
         if (data != null) load(data)
+    }
+
+    override fun onDestroy() {
+        if (updateReceiverRegistered) {
+            try { unregisterReceiver(updateDownloadReceiver) } catch (_: Exception) {}
+            updateReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     override fun onPause() {
@@ -1223,6 +1261,129 @@ class MainActivity : Activity() {
         return box
     }
 
+
+    // ---------- app updates ----------
+
+    private fun compareVersions(remote: String, local: String): Int {
+        fun parts(value: String) = value.trim().removePrefix("v").split(".")
+            .map { it.takeWhile { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+        val a = parts(remote)
+        val b = parts(local)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x.compareTo(y)
+        }
+        return 0
+    }
+
+    private fun checkForUpdates() {
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Проверка обновлений")
+            .setMessage("Подключаемся к GitHub…")
+            .setNegativeButton("Отмена", null)
+            .create()
+        progress.show()
+        Thread {
+            var message: String
+            var downloadUrl: String? = null
+            var remoteVersion = ""
+            try {
+                val connection = (URL("https://api.github.com/repos/dima2021prog-droid/Browzerdj/releases/latest")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 12000
+                    readTimeout = 12000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                }
+                try {
+                    if (connection.responseCode == 404) {
+                        message = "Пока нет опубликованных обновлений. Попробуйте позже."
+                    } else {
+                        if (connection.responseCode !in 200..299) error("GitHub вернул код ${connection.responseCode}")
+                        val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                        remoteVersion = json.optString("tag_name").removePrefix("v")
+                        val assets = json.optJSONArray("assets") ?: JSONArray()
+                        for (i in 0 until assets.length()) {
+                            val asset = assets.getJSONObject(i)
+                            if (asset.optString("name") == "app-release.apk") {
+                                downloadUrl = asset.optString("browser_download_url")
+                                break
+                            }
+                        }
+                        val localVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
+                        message = when {
+                            remoteVersion.isBlank() -> "Не удалось определить версию релиза."
+                            compareVersions(remoteVersion, localVersion) <= 0 -> "У вас установлена последняя версия ($localVersion)."
+                            downloadUrl.isNullOrBlank() -> "Найдена версия $remoteVersion, но APK ещё не прикреплён к релизу."
+                            else -> "Доступна версия $remoteVersion. Сейчас: $localVersion."
+                        }
+                    }
+                } finally { connection.disconnect() }
+            } catch (e: Exception) {
+                message = "Не удалось проверить обновления: ${e.message ?: "ошибка сети"}"
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                progress.dismiss()
+                val url = downloadUrl
+                if (url != null && remoteVersion.isNotBlank()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Доступно обновление")
+                        .setMessage(message)
+                        .setNegativeButton("Позже", null)
+                        .setPositiveButton("Скачать") { _, _ -> downloadUpdate(url, remoteVersion) }
+                        .show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Обновления")
+                        .setMessage(message)
+                        .setPositiveButton("ОК", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
+    private fun downloadUpdate(url: String, version: String) {
+        try {
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setTitle("Dark Browser $version")
+                .setDescription("Скачивание обновления")
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "dark-browser-update.apk")
+            updateDownloadId = (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            toast("Скачивание обновления началось")
+        } catch (e: Exception) {
+            toast("Не удалось начать скачивание: ${e.message}")
+        }
+    }
+
+    private fun installDownloadedUpdate(uri: Uri) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("Разрешение на установку")
+                .setMessage("Разрешите Dark Browser устанавливать обновления из этого источника, затем нажмите «Проверить обновления» ещё раз.")
+                .setPositiveButton("Настройки") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Отмена", null)
+                .show()
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("Не удалось открыть установщик: ${e.message}")
+        }
+    }
+
     private fun showMenu() {
         hideKeyboard(homeInput)
         val (d, box) = newSheet()
@@ -1242,6 +1403,7 @@ class MainActivity : Activity() {
             MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() },
             MenuItem(android.R.drawable.ic_menu_manage, "Дополнения") { showScripts() },
             MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() }
+            ,MenuItem(android.R.drawable.ic_menu_upload, "Обновления") { checkForUpdates() }
         )
         var i = 0
         while (i < items.size) {
