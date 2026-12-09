@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.DownloadManager
 import android.app.Dialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
@@ -11,12 +12,17 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -26,6 +32,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -42,6 +49,11 @@ import java.util.concurrent.atomic.AtomicInteger
 class MainActivity : Activity() {
 
     private class MenuItem(val icon: Int, val label: String, val action: () -> Unit)
+
+    private class Dl(val id: Long, val title: String, val status: Int, val done: Long, val total: Long)
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var downloadsDialog: Dialog? = null
 
     private val BG = Color.BLACK
     private val PANEL = Color.parseColor("#141414")
@@ -196,9 +208,10 @@ class MainActivity : Activity() {
         browseView.visibility = View.VISIBLE
     }
 
-    private fun load(input: String) {
+    private fun load(input: String, remember: Boolean = false) {
         val t = input.trim()
         if (t.isEmpty()) return
+        if (remember) addRecent(t)
         val url = when {
             t.startsWith("http://") || t.startsWith("https://") -> t
             !t.contains(" ") && t.contains(".") -> "https://$t"
@@ -223,7 +236,7 @@ class MainActivity : Activity() {
 
     // ---------- inputs ----------
 
-    private fun makeInput(): EditText = EditText(this).apply {
+    private fun makeInput(): AutoCompleteTextView = AutoCompleteTextView(this).apply {
         hint = "Поиск или адрес"
         setHintTextColor(SUB)
         setTextColor(Color.WHITE)
@@ -232,11 +245,63 @@ class MainActivity : Activity() {
         background = null
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         imeOptions = EditorInfo.IME_ACTION_GO
+        threshold = 1
+        setDropDownBackgroundDrawable(rounded(PANEL, 16, STROKE))
+        dropDownVerticalOffset = dp(10)
         setOnEditorActionListener { v, _, _ ->
-            load(v.text.toString())
+            load(v.text.toString(), true)
             hideKeyboard(v)
             true
         }
+        setOnFocusChangeListener { v, has ->
+            if (has) {
+                (v as EditText).selectAll()
+                showRecent(v as AutoCompleteTextView)
+            }
+        }
+        setOnClickListener { showRecent(it as AutoCompleteTextView) }
+        setOnItemClickListener { parent, _, position, _ ->
+            val q = parent.getItemAtPosition(position) as String
+            hideKeyboard(this)
+            load(q, true)
+        }
+    }
+
+    private fun recentAdapter(items: List<String>) =
+        object : ArrayAdapter<String>(this, android.R.layout.simple_dropdown_item_1line, items) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getView(position, convertView, parent) as TextView
+                v.setTextColor(Color.WHITE)
+                v.textSize = 16f
+                return v
+            }
+        }
+
+    private fun showRecent(v: AutoCompleteTextView) {
+        val items = readRecent()
+        if (items.isEmpty()) return
+        v.setAdapter(recentAdapter(items))
+        v.post { if (v.hasFocus()) v.showDropDown() }
+    }
+
+    private fun readRecent(): MutableList<String> {
+        val out = mutableListOf<String>()
+        try {
+            val a = JSONArray(prefs.getString("recent", "[]"))
+            for (i in 0 until a.length()) out.add(a.getString(i))
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    private fun addRecent(q: String) {
+        val l = readRecent()
+        l.remove(q)
+        l.add(0, q)
+        while (l.size > 15) l.removeAt(l.size - 1)
+        val a = JSONArray()
+        for (x in l) a.put(x)
+        prefs.edit().putString("recent", a.toString()).apply()
     }
 
     private fun pill(input: EditText): LinearLayout = LinearLayout(this).apply {
@@ -463,19 +528,205 @@ class MainActivity : Activity() {
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
                 (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
-                toast("Загрузка: $name")
+                showDownloads()
             } catch (e: Exception) {
                 toast("Не удалось скачать файл")
             }
         }
     }
 
-    private fun openDownloads() {
+    private fun pillButton(t: String, filled: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        text = t
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTextColor(if (filled) Color.BLACK else Color.WHITE)
+        background = if (filled) rounded(Color.parseColor("#F0F0F0"), 20) else rounded(BG, 20, STROKE)
+        setPadding(dp(18), dp(9), dp(18), dp(9))
+        setOnClickListener { onClick() }
+    }
+
+    private fun queryDownloads(dm: DownloadManager): List<Dl> {
+        val out = mutableListOf<Dl>()
+        val c = dm.query(DownloadManager.Query())
         try {
-            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
-        } catch (e: Exception) {
-            toast("Не удалось открыть загрузки")
+            while (c.moveToNext()) {
+                val id = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))
+                val title = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)) ?: "Файл"
+                val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                val done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                out.add(Dl(id, title, status, done, total))
+                if (out.size >= 30) break
+            }
+        } finally {
+            c.close()
         }
+        return out
+    }
+
+    private fun actionLabel(title: String): String {
+        val ext = title.substringAfterLast('.', "").lowercase()
+        return when {
+            ext == "apk" -> "Установить"
+            ext in listOf("mp3", "m4a", "ogg", "oga", "wav", "flac", "aac", "opus") -> "Слушать"
+            ext in listOf("mp4", "mkv", "webm", "avi", "mov", "3gp") -> "Смотреть"
+            else -> "Открыть"
+        }
+    }
+
+    private fun dlInfo(dl: Dl): String = when (dl.status) {
+        DownloadManager.STATUS_SUCCESSFUL -> Formatter.formatFileSize(this, maxOf(dl.total, dl.done))
+        DownloadManager.STATUS_FAILED -> "Ошибка загрузки"
+        DownloadManager.STATUS_PAUSED -> "Пауза · ожидание сети"
+        DownloadManager.STATUS_PENDING -> "Ожидание…"
+        else -> if (dl.total > 0)
+            (dl.done * 100 / dl.total).toString() + "%  ·  " + Formatter.formatFileSize(this, dl.done) +
+                " из " + Formatter.formatFileSize(this, dl.total)
+        else Formatter.formatFileSize(this, dl.done)
+    }
+
+    private fun openDownload(id: Long, title: String) {
+        val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val uri = dm.getUriForDownloadedFile(id)
+        if (uri == null) {
+            toast("Файл не найден")
+            return
+        }
+        val ext = title.substringAfterLast('.', "").lowercase()
+        val raw = dm.getMimeTypeForDownloadedFile(id)
+        val mime: String = when {
+            ext == "apk" -> "application/vnd.android.package-archive"
+            raw == null || raw == "application/octet-stream" ->
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+            else -> raw
+        }
+        if (ext == "apk" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            toast("Разрешите установку для этого приложения и нажмите «Установить» снова")
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                )
+            } catch (e: Exception) {
+            }
+            return
+        }
+        val i = Intent(Intent.ACTION_VIEW)
+        i.setDataAndType(uri, mime)
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(i)
+        } catch (e: Exception) {
+            toast("Нет приложения для этого файла")
+        }
+    }
+
+    private fun showDownloads() {
+        downloadsDialog?.dismiss()
+        val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val (d, box) = newSheet()
+        downloadsDialog = d
+        box.addView(tv("Загрузки", 24f))
+
+        val holder = LinearLayout(this)
+        holder.orientation = LinearLayout.VERTICAL
+        val sv = ScrollView(this)
+        sv.addView(holder)
+        box.addView(sv, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+
+        val bars = HashMap<Long, ProgressBar>()
+        val infos = HashMap<Long, TextView>()
+        var signature = "?"
+
+        lateinit var ticker: Runnable
+        ticker = Runnable {
+            handler.removeCallbacks(ticker)
+            val list = queryDownloads(dm)
+            val sig = list.joinToString("|") { it.id.toString() + ":" + it.status }
+            if (sig != signature) {
+                signature = sig
+                holder.removeAllViews()
+                bars.clear()
+                infos.clear()
+                if (list.isEmpty()) {
+                    val e = tv("Пока ничего не скачано", 15f, SUB)
+                    e.setPadding(0, dp(20), 0, dp(20))
+                    holder.addView(e)
+                }
+                for (dl in list) {
+                    val row = LinearLayout(this)
+                    row.orientation = LinearLayout.VERTICAL
+                    row.setPadding(dp(16), dp(14), dp(16), dp(14))
+                    row.background = rounded(PANEL, 20, STROKE)
+
+                    val name = tv(dl.title, 16f)
+                    name.isSingleLine = true
+                    name.ellipsize = TextUtils.TruncateAt.END
+                    row.addView(name)
+
+                    val info = tv("", 12f, SUB)
+                    row.addView(info, lp(WRAP, WRAP).apply { topMargin = dp(4) })
+                    infos[dl.id] = info
+
+                    val btns = LinearLayout(this)
+                    btns.orientation = LinearLayout.HORIZONTAL
+                    val running = dl.status == DownloadManager.STATUS_RUNNING ||
+                        dl.status == DownloadManager.STATUS_PENDING ||
+                        dl.status == DownloadManager.STATUS_PAUSED
+                    if (running) {
+                        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                        bar.max = 100
+                        bar.progressTintList = ColorStateList.valueOf(RED)
+                        bar.progressBackgroundTintList = ColorStateList.valueOf(STROKE)
+                        row.addView(bar, lp(MATCH, dp(4)).apply { topMargin = dp(10) })
+                        bars[dl.id] = bar
+                        btns.addView(pillButton("Отмена", false) {
+                            dm.remove(dl.id)
+                            ticker.run()
+                        })
+                    } else {
+                        val ok = dl.status == DownloadManager.STATUS_SUCCESSFUL
+                        if (ok) {
+                            btns.addView(pillButton(actionLabel(dl.title), true) {
+                                openDownload(dl.id, dl.title)
+                            })
+                        }
+                        btns.addView(
+                            pillButton("Удалить", false) {
+                                dm.remove(dl.id)
+                                ticker.run()
+                            },
+                            lp(WRAP, WRAP).apply { leftMargin = if (ok) dp(8) else 0 }
+                        )
+                    }
+                    row.addView(btns, lp(WRAP, WRAP).apply { topMargin = dp(12) })
+                    holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+                }
+                val h = if (list.size > 3) (resources.displayMetrics.heightPixels * 0.5).toInt() else WRAP
+                sv.layoutParams = lp(MATCH, h).apply { topMargin = dp(10) }
+            }
+            for (dl in list) {
+                infos[dl.id]?.text = dlInfo(dl)
+                val b = bars[dl.id]
+                if (b != null) {
+                    if (dl.total > 0) {
+                        b.isIndeterminate = false
+                        b.progress = (dl.done * 100 / dl.total).toInt()
+                    } else {
+                        b.isIndeterminate = true
+                    }
+                }
+            }
+            if (d.isShowing) handler.postDelayed(ticker, 700)
+        }
+        d.setOnDismissListener {
+            handler.removeCallbacks(ticker)
+            if (downloadsDialog === d) downloadsDialog = null
+        }
+        d.show()
+        ticker.run()
+    }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -604,7 +855,7 @@ class MainActivity : Activity() {
             MenuItem(android.R.drawable.ic_menu_rotate, "Обновить") {
                 if (browseView.visibility == View.VISIBLE) web.reload()
             },
-            MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { openDownloads() }
+            MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() }
         )
         var i = 0
         while (i < items.size) {
@@ -767,6 +1018,7 @@ class MainActivity : Activity() {
         CookieManager.getInstance().removeAllCookies(null)
         WebStorage.getInstance().deleteAllData()
         writeList("history", emptyList())
+        prefs.edit().remove("recent").apply()
         toast("Данные очищены")
     }
 
