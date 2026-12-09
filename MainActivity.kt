@@ -418,6 +418,7 @@ class MainActivity : Activity() {
                 var target=e.target && e.target.closest ? e.target.closest('button,input[type="submit"],[role="button"]') : null;
                 if(!target) return;
                 var form=target.form || target.closest('form') || document;
+                inspectAndOffer(form);
                 setTimeout(function(){inspectAndOffer(form);},250);
               },true);
               document.addEventListener('focusin',function(e){
