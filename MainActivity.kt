@@ -211,6 +211,13 @@ class MainActivity : Activity() {
     // ---------- encrypted local password vault ----------
     private val passwordKeyAlias = "dark_browser_password_vault_v1"
     @Volatile private var passwordBridgeToken = ""
+    private data class PendingGooglePassword(
+        val username: String,
+        val password: String,
+        val origin: String,
+        val createdAt: Long
+    )
+    private var pendingGooglePassword: PendingGooglePassword? = null
 
     private fun passwordKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -266,8 +273,12 @@ class MainActivity : Activity() {
         } catch (_: Exception) { null }
     }
 
-    private fun savePasswordCandidate(usernameRaw: String, password: String) {
-        val origin = secureOrigin() ?: return
+    private fun savePasswordCandidate(usernameRaw: String, password: String, originRaw: String? = null) {
+        val parsedOrigin = try { Uri.parse(originRaw ?: web.url ?: return) } catch (_: Exception) { return }
+        val host = parsedOrigin.host ?: return
+        if (parsedOrigin.scheme != "https" || host.isBlank()) return
+        val origin = "https://" + host.lowercase() +
+            if (parsedOrigin.port != -1 && parsedOrigin.port != 443) ":${parsedOrigin.port}" else ""
         val username = usernameRaw.take(512).trim()
         if (password.isEmpty() || password.length > 4096) return
         try { readPasswords() } catch (_: Exception) {
@@ -279,10 +290,6 @@ class MainActivity : Activity() {
             .setMessage("${origin}\nЛогин: ${username.ifBlank { "не определён" }}")
             .setNegativeButton("Не сохранять", null)
             .setPositiveButton("Сохранить") { _, _ ->
-                if (secureOrigin() != origin) {
-                    toast("Страница изменилась — пароль не сохранён")
-                    return@setPositiveButton
-                }
                 try {
                     val updated = readPasswords()
                     val index = updated.indexOfFirst {
@@ -360,9 +367,17 @@ class MainActivity : Activity() {
 
     private inner class PasswordBridge {
         @JavascriptInterface
-        fun onSave(token: String?, username: String?, password: String?) {
+        fun onSave(token: String?, username: String?, password: String?, origin: String?) {
             runOnUiThread {
-                if (token == passwordBridgeToken && password != null) savePasswordCandidate(username ?: "", password)
+                if (token != passwordBridgeToken || password == null || origin == null) return@runOnUiThread
+                val host = try { Uri.parse(origin).host?.lowercase() } catch (_: Exception) { null }
+                if (host == "accounts.google.com") {
+                    pendingGooglePassword = PendingGooglePassword(
+                        (username ?: "").take(512), password, origin, System.currentTimeMillis()
+                    )
+                } else {
+                    savePasswordCandidate(username ?: "", password, origin)
+                }
             }
         }
 
@@ -393,7 +408,7 @@ class MainActivity : Activity() {
                 var user=fields.find(function(x){return x!==pw && (x.autocomplete==='username' || x.type==='email');}) ||
                   fields.find(function(x){return x!==pw && !['hidden','password','submit','button','checkbox','radio'].includes(x.type);});
                 lastSave=now;
-                window.DarkBrowserVault.onSave(bridgeToken,user ? user.value : '',pw.value);
+                window.DarkBrowserVault.onSave(bridgeToken,user ? user.value : '',pw.value,location.origin);
               }
               document.addEventListener('submit',function(e){
                 inspectAndOffer(e.target);
@@ -770,6 +785,21 @@ class MainActivity : Activity() {
                 addHistory(view.title ?: url, url)
                 runScripts(view, url)
                 installPasswordObserver(view)
+                val pending = pendingGooglePassword
+                if (pending != null) {
+                    val age = System.currentTimeMillis() - pending.createdAt
+                    val destination = try { Uri.parse(url) } catch (_: Exception) { null }
+                    val host = destination?.host?.lowercase() ?: ""
+                    val path = destination?.path ?: ""
+                    val returnedToGoogleSearch = host in listOf("google.com", "www.google.com") &&
+                        (path == "/" || path.startsWith("/search"))
+                    if (age > 120_000L) {
+                        pendingGooglePassword = null
+                    } else if (returnedToGoogleSearch) {
+                        pendingGooglePassword = null
+                        savePasswordCandidate(pending.username, pending.password, pending.origin)
+                    }
+                }
             }
 
             override fun shouldInterceptRequest(
