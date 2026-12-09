@@ -1,95 +1,409 @@
 package com.dark.browser
 
 import android.app.Activity
+import android.app.Dialog
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.Window
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
 
-    private val HOME = "https://www.google.com"
+    private class MenuItem(val icon: Int, val label: String, val action: () -> Unit)
+
     private val BG = Color.BLACK
-    private val PANEL = Color.parseColor("#1C1C1E")
+    private val PANEL = Color.parseColor("#141414")
+    private val STROKE = Color.parseColor("#2A2A2A")
+    private val SUB = Color.parseColor("#8A8A8A")
+    private val RED = Color.parseColor("#E8202A")
+    private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+    private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+    private val DESKTOP_UA =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+    private val engines = linkedMapOf(
+        "DuckDuckGo" to "https://duckduckgo.com/?q=",
+        "Google" to "https://www.google.com/search?q=",
+        "Bing" to "https://www.bing.com/search?q=",
+        "Brave Search" to "https://search.brave.com/search?q=",
+        "Yandex" to "https://yandex.ru/search/?text="
+    )
+
+    private val trackerHosts = listOf(
+        "doubleclick.net", "googlesyndication.com", "google-analytics.com",
+        "googletagmanager.com", "googleadservices.com", "adservice.google.com",
+        "facebook.net", "scorecardresearch.com", "hotjar.com", "adnxs.com",
+        "taboola.com", "outbrain.com", "criteo.com", "mc.yandex.ru", "an.yandex.ru",
+        "amazon-adsystem.com", "moatads.com", "quantserve.com", "mixpanel.com"
+    )
+
+    private val prefs by lazy { getSharedPreferences("dark", MODE_PRIVATE) }
+    private val blockedCount = AtomicInteger(0)
+    private var defaultUA = ""
+
+    private var engine: String
+        get() = prefs.getString("engine", "DuckDuckGo") ?: "DuckDuckGo"
+        set(v) { prefs.edit().putString("engine", v).apply() }
+
+    private var blockTrackers: Boolean
+        get() = prefs.getBoolean("block", true)
+        set(v) { prefs.edit().putBoolean("block", v).apply() }
+
+    private var desktop: Boolean
+        get() = prefs.getBoolean("desktop", false)
+        set(v) { prefs.edit().putBoolean("desktop", v).apply() }
 
     private lateinit var web: WebView
+    private lateinit var homeView: View
+    private lateinit var browseView: View
     private lateinit var urlBar: EditText
+    private lateinit var homeInput: EditText
     private lateinit var loadBar: ProgressBar
+    private lateinit var findBar: LinearLayout
+    private lateinit var findInput: EditText
+    private lateinit var blockedText: TextView
+
+    // ---------- helpers ----------
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun rounded(color: Int, r: Int) = GradientDrawable().apply {
+    private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
+
+    private fun rounded(color: Int, r: Int, stroke: Int = 0) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(r).toFloat()
+        if (stroke != 0) setStroke(dp(1), stroke)
     }
 
-    private fun navButton(text: String, onClick: () -> Unit) = TextView(this).apply {
-        this.text = text
-        textSize = 22f
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        background = rounded(PANEL, 24)
-        setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-            setMargins(dp(4), 0, dp(4), 0)
-        }
+    private fun circle(color: Int, stroke: Int = 0) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+        if (stroke != 0) setStroke(dp(1), stroke)
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
+    private fun tv(t: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+        text = t
+        textSize = size
+        setTextColor(color)
+    }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
-            fitsSystemWindows = true
-        }
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
 
-        // Адресная строка
-        urlBar = EditText(this).apply {
-            hint = "Поиск или адрес"
-            setHintTextColor(Color.GRAY)
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            isSingleLine = true
-            background = rounded(PANEL, 24)
-            setPadding(dp(18), 0, dp(18), 0)
-            inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_GO
-            setOnEditorActionListener { v, _, _ ->
-                load(v.text.toString())
-                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-                    .hideSoftInputFromWindow(v.windowToken, 0)
-                true
+    private fun hideKeyboard(v: View) {
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(v.windowToken, 0)
+        v.clearFocus()
+    }
+
+    private fun spacer(weight: Float) = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(MATCH, 0, weight)
+    }
+
+    // ---------- storage ----------
+
+    private fun readList(key: String): MutableList<Array<String>> {
+        val out = mutableListOf<Array<String>>()
+        try {
+            val a = JSONArray(prefs.getString(key, "[]"))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                out.add(arrayOf(o.getString("t"), o.getString("u")))
             }
+        } catch (e: Exception) {
         }
-        root.addView(urlBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
-        ).apply { setMargins(dp(10), dp(8), dp(10), dp(6)) })
+        return out
+    }
 
-        // Полоска загрузки
+    private fun writeList(key: String, list: List<Array<String>>) {
+        val a = JSONArray()
+        for (x in list) {
+            val o = JSONObject()
+            o.put("t", x[0])
+            o.put("u", x[1])
+            a.put(o)
+        }
+        prefs.edit().putString(key, a.toString()).apply()
+    }
+
+    private fun addHistory(title: String, url: String) {
+        if (url.isBlank() || url.startsWith("about:")) return
+        val list = readList("history")
+        if (list.isNotEmpty() && list[0][1] == url) return
+        list.add(0, arrayOf(title, url))
+        while (list.size > 200) list.removeAt(list.size - 1)
+        writeList("history", list)
+    }
+
+    private fun addBookmark() {
+        if (browseView.visibility != View.VISIBLE) {
+            toast("Сначала откройте страницу")
+            return
+        }
+        val u = web.url ?: return
+        val list = readList("bookmarks")
+        if (list.any { it[1] == u }) {
+            toast("Уже в закладках")
+            return
+        }
+        list.add(0, arrayOf(web.title ?: u, u))
+        writeList("bookmarks", list)
+        toast("Добавлено в закладки")
+    }
+
+    // ---------- screens ----------
+
+    private fun showHome() {
+        homeView.visibility = View.VISIBLE
+        browseView.visibility = View.GONE
+        blockedText.text = "ТРЕКЕРОВ ЗАБЛОКИРОВАНО  ·  " + blockedCount.get()
+    }
+
+    private fun showBrowse() {
+        homeView.visibility = View.GONE
+        browseView.visibility = View.VISIBLE
+    }
+
+    private fun load(input: String) {
+        val t = input.trim()
+        if (t.isEmpty()) return
+        val url = when {
+            t.startsWith("http://") || t.startsWith("https://") -> t
+            !t.contains(" ") && t.contains(".") -> "https://$t"
+            else -> (engines[engine] ?: "https://duckduckgo.com/?q=") + Uri.encode(t)
+        }
+        homeInput.setText("")
+        showBrowse()
+        web.loadUrl(url)
+    }
+
+    private fun applyUA() {
+        web.settings.userAgentString = if (desktop) DESKTOP_UA else defaultUA
+        if (browseView.visibility == View.VISIBLE) web.reload()
+    }
+
+    private fun isTracker(host: String): Boolean {
+        for (t in trackerHosts) {
+            if (host == t || host.endsWith(".$t")) return true
+        }
+        return false
+    }
+
+    // ---------- inputs ----------
+
+    private fun makeInput(): EditText = EditText(this).apply {
+        hint = "Поиск или адрес"
+        setHintTextColor(SUB)
+        setTextColor(Color.WHITE)
+        textSize = 16f
+        isSingleLine = true
+        background = null
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        imeOptions = EditorInfo.IME_ACTION_GO
+        setOnEditorActionListener { v, _, _ ->
+            load(v.text.toString())
+            hideKeyboard(v)
+            true
+        }
+    }
+
+    private fun pill(input: EditText): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = rounded(PANEL, 28, STROKE)
+        setPadding(dp(20), 0, dp(16), 0)
+        val dot = View(context)
+        dot.background = circle(RED)
+        addView(dot, lp(dp(10), dp(10)).apply { rightMargin = dp(14) })
+        addView(input, lp(0, MATCH, 1f))
+    }
+
+    private fun navButton(t: String, color: Int = Color.WHITE, onClick: () -> Unit) =
+        TextView(this).apply {
+            text = t
+            textSize = 22f
+            setTextColor(color)
+            gravity = Gravity.CENTER
+            background = rounded(PANEL, 24, STROKE)
+            setOnClickListener { onClick() }
+            layoutParams = lp(0, dp(48), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+        }
+
+    private fun menuCircle(): View = FrameLayout(this).apply {
+        background = circle(PANEL, Color.parseColor("#3A3A3A"))
+        val d = View(context)
+        d.background = circle(RED)
+        addView(d, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+        setOnClickListener { showMenu() }
+    }
+
+    // ---------- build UI ----------
+
+    private fun buildHome(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        col.setPadding(dp(20), dp(16), dp(20), dp(20))
+
+        val label = tv("●  DARK BROWSER", 12f, SUB)
+        label.letterSpacing = 0.2f
+        col.addView(label, lp(MATCH, WRAP))
+
+        col.addView(spacer(1f))
+
+        val clock = TextClock(this)
+        clock.format24Hour = "HH:mm"
+        clock.format12Hour = "HH:mm"
+        clock.textSize = 84f
+        clock.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        clock.setTextColor(Color.WHITE)
+        clock.includeFontPadding = false
+        col.addView(clock, lp(WRAP, WRAP))
+
+        val date = TextClock(this)
+        date.format24Hour = "EEEE, d MMMM"
+        date.format12Hour = "EEEE, d MMMM"
+        date.textSize = 15f
+        date.letterSpacing = 0.08f
+        date.setTextColor(SUB)
+        col.addView(date, lp(WRAP, WRAP).apply { topMargin = dp(6) })
+
+        homeInput = makeInput()
+        col.addView(pill(homeInput), lp(MATCH, dp(58)).apply { topMargin = dp(32) })
+
+        val sc = listOf(
+            Triple("G", "Google", "https://www.google.com"),
+            Triple("Y", "YouTube", "https://m.youtube.com"),
+            Triple("W", "Wikipedia", "https://ru.wikipedia.org"),
+            Triple("D", "DuckDuckGo", "https://duckduckgo.com")
+        )
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        for ((letter, name, url) in sc) {
+            val item = LinearLayout(this)
+            item.orientation = LinearLayout.VERTICAL
+            item.gravity = Gravity.CENTER_HORIZONTAL
+            item.setOnClickListener { load(url) }
+            val c = FrameLayout(this)
+            c.background = circle(PANEL, STROKE)
+            val l = tv(letter, 22f)
+            l.gravity = Gravity.CENTER
+            c.addView(l, FrameLayout.LayoutParams(MATCH, MATCH))
+            item.addView(c, lp(dp(60), dp(60)))
+            val n = tv(name, 12f, SUB)
+            n.gravity = Gravity.CENTER
+            n.maxLines = 1
+            item.addView(n, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+            row.addView(item, lp(0, WRAP, 1f))
+        }
+        col.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(32) })
+
+        blockedText = tv("", 11f, SUB)
+        blockedText.letterSpacing = 0.15f
+        col.addView(blockedText, lp(WRAP, WRAP).apply { topMargin = dp(32) })
+
+        col.addView(spacer(1f))
+
+        col.addView(menuCircle(), lp(dp(68), dp(68)))
+        return col
+    }
+
+    private fun buildBrowse(): LinearLayout {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+
+        urlBar = makeInput()
+        col.addView(pill(urlBar), lp(MATCH, dp(52)).apply { setMargins(dp(10), dp(8), dp(10), dp(6)) })
+
         loadBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         loadBar.max = 100
-        loadBar.progressDrawable.setTint(Color.WHITE)
+        loadBar.progressDrawable.setTint(RED)
         loadBar.visibility = View.GONE
-        root.addView(loadBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(3)
-        ).apply { setMargins(dp(20), 0, dp(20), dp(4)) })
+        col.addView(loadBar, lp(MATCH, dp(3)).apply { setMargins(dp(20), 0, dp(20), dp(4)) })
 
-        // Страница со скруглёнными углами
         web = WebView(this)
+        setupWeb()
+        col.addView(web, lp(MATCH, 0, 1f).apply { setMargins(dp(8), 0, dp(8), 0) })
+
+        // поиск по странице
+        findBar = LinearLayout(this)
+        findBar.orientation = LinearLayout.HORIZONTAL
+        findBar.gravity = Gravity.CENTER_VERTICAL
+        findBar.background = rounded(PANEL, 24, STROKE)
+        findBar.setPadding(dp(18), 0, dp(6), 0)
+        findBar.visibility = View.GONE
+
+        findInput = EditText(this)
+        findInput.hint = "Поиск по странице"
+        findInput.setHintTextColor(SUB)
+        findInput.setTextColor(Color.WHITE)
+        findInput.textSize = 15f
+        findInput.isSingleLine = true
+        findInput.background = null
+        findInput.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString() ?: ""
+                if (q.isEmpty()) web.clearMatches() else web.findAllAsync(q)
+            }
+
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+        })
+        findBar.addView(findInput, lp(0, MATCH, 1f))
+        findBar.addView(smallButton("↑") { web.findNext(false) }, lp(dp(42), MATCH))
+        findBar.addView(smallButton("↓") { web.findNext(true) }, lp(dp(42), MATCH))
+        findBar.addView(smallButton("✕") { closeFind() }, lp(dp(42), MATCH))
+        col.addView(findBar, lp(MATCH, dp(48)).apply { setMargins(dp(8), dp(8), dp(8), 0) })
+
+        // нижняя панель
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.addView(navButton("‹") { if (web.canGoBack()) web.goBack() })
+        bar.addView(navButton("›") { if (web.canGoForward()) web.goForward() })
+        bar.addView(navButton("⌂") { showHome() })
+        bar.addView(navButton("●", RED) { showMenu() })
+        col.addView(bar, lp(MATCH, dp(48)).apply { setMargins(dp(6), dp(8), dp(6), dp(8)) })
+        return col
+    }
+
+    private fun smallButton(t: String, onClick: () -> Unit) = TextView(this).apply {
+        text = t
+        textSize = 20f
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+        setOnClickListener { onClick() }
+    }
+
+    private fun setupWeb() {
         web.setBackgroundColor(BG)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -97,6 +411,8 @@ class MainActivity : Activity() {
         web.settings.displayZoomControls = false
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
+        defaultUA = web.settings.userAgentString
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
         web.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
                 outline.setRoundRect(0, 0, view.width, view.height, dp(20).toFloat())
@@ -107,6 +423,24 @@ class MainActivity : Activity() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 urlBar.setText(url)
             }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                addHistory(view.title ?: url, url)
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                if (blockTrackers) {
+                    val host = request.url.host ?: ""
+                    if (isTracker(host)) {
+                        blockedCount.incrementAndGet()
+                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
@@ -114,38 +448,310 @@ class MainActivity : Activity() {
                 loadBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
             }
         }
-        root.addView(web, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-        ).apply { setMargins(dp(8), 0, dp(8), 0) })
-
-        // Нижние кнопки
-        val bar = LinearLayout(this)
-        bar.orientation = LinearLayout.HORIZONTAL
-        bar.addView(navButton("‹") { if (web.canGoBack()) web.goBack() })
-        bar.addView(navButton("›") { if (web.canGoForward()) web.goForward() })
-        bar.addView(navButton("⟳") { web.reload() })
-        bar.addView(navButton("⌂") { web.loadUrl(HOME) })
-        root.addView(bar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
-        ).apply { setMargins(dp(6), dp(8), dp(6), dp(8)) })
-
-        setContentView(root)
-        web.loadUrl(intent?.dataString ?: HOME)
     }
 
-    private fun load(input: String) {
-        val t = input.trim()
-        if (t.isEmpty()) return
-        val url = when {
-            t.startsWith("http://") || t.startsWith("https://") -> t
-            !t.contains(" ") && t.contains(".") -> "https://$t"
-            else -> "https://www.google.com/search?q=" + Uri.encode(t)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        blockedCount.set(prefs.getInt("blocked", 0))
+
+        val root = FrameLayout(this)
+        root.setBackgroundColor(BG)
+        root.fitsSystemWindows = true
+
+        browseView = buildBrowse()
+        homeView = buildHome()
+        root.addView(homeView, FrameLayout.LayoutParams(MATCH, MATCH))
+        root.addView(browseView, FrameLayout.LayoutParams(MATCH, MATCH))
+        setContentView(root)
+
+        if (desktop) web.settings.userAgentString = DESKTOP_UA
+        showHome()
+        val data = intent?.dataString
+        if (data != null) load(data)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        prefs.edit().putInt("blocked", blockedCount.get()).apply()
+    }
+
+    // ---------- sheets ----------
+
+    private fun newSheet(): Pair<Dialog, LinearLayout> {
+        val d = Dialog(this)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val r = dp(28).toFloat()
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(22), dp(20), dp(26))
+        box.background = GradientDrawable().apply {
+            setColor(Color.parseColor("#0E0E0E"))
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            setStroke(dp(1), STROKE)
         }
-        web.loadUrl(url)
+        d.setContentView(box)
+        d.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(MATCH, WRAP)
+            setGravity(Gravity.BOTTOM)
+        }
+        return Pair(d, box)
+    }
+
+    private fun iconButton(item: MenuItem, d: Dialog): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        col.setOnClickListener {
+            d.dismiss()
+            item.action()
+        }
+        val c = FrameLayout(this)
+        c.background = circle(PANEL, STROKE)
+        val img = ImageView(this)
+        img.setImageResource(item.icon)
+        img.setColorFilter(Color.WHITE)
+        c.addView(img, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+        col.addView(c, lp(dp(64), dp(64)))
+        val l = tv(item.label, 12f, Color.parseColor("#CCCCCC"))
+        l.gravity = Gravity.CENTER
+        l.maxLines = 1
+        col.addView(l, lp(WRAP, WRAP).apply { topMargin = dp(6) })
+        return col
+    }
+
+    private fun tile(
+        title: String,
+        value: () -> String,
+        active: () -> Boolean,
+        onClick: () -> Unit
+    ): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(16), dp(14), dp(16), dp(14))
+        val top = LinearLayout(this)
+        top.orientation = LinearLayout.HORIZONTAL
+        top.gravity = Gravity.CENTER_VERTICAL
+        val t = tv(title, 11f)
+        t.letterSpacing = 0.1f
+        val dot = View(this)
+        dot.background = circle(RED)
+        top.addView(t, lp(0, WRAP, 1f))
+        top.addView(dot, lp(dp(8), dp(8)))
+        val v = tv("", 20f)
+        box.addView(top, lp(MATCH, WRAP))
+        box.addView(v, lp(MATCH, WRAP).apply { topMargin = dp(8) })
+
+        fun refresh() {
+            val on = active()
+            box.background = rounded(if (on) Color.parseColor("#F0F0F0") else PANEL, 20, STROKE)
+            t.setTextColor(if (on) Color.parseColor("#555555") else SUB)
+            v.setTextColor(if (on) Color.BLACK else Color.WHITE)
+            v.text = value()
+            dot.visibility = if (on) View.VISIBLE else View.INVISIBLE
+        }
+        box.setOnClickListener {
+            onClick()
+            refresh()
+        }
+        refresh()
+        return box
+    }
+
+    private fun showMenu() {
+        hideKeyboard(homeInput)
+        val (d, box) = newSheet()
+        box.addView(tv("Меню", 28f))
+
+        val items = listOf(
+            MenuItem(android.R.drawable.btn_star_big_on, "Закладки") { showList("Закладки", "bookmarks") },
+            MenuItem(android.R.drawable.ic_menu_add, "В закладки") { addBookmark() },
+            MenuItem(android.R.drawable.ic_menu_recent_history, "История") { showList("История", "history") },
+            MenuItem(android.R.drawable.ic_menu_search, "Поиск") { showFind() },
+            MenuItem(android.R.drawable.ic_menu_share, "Поделиться") { shareCurrent() },
+            MenuItem(android.R.drawable.ic_menu_delete, "Очистить") { clearAll() },
+            MenuItem(android.R.drawable.ic_menu_rotate, "Обновить") {
+                if (browseView.visibility == View.VISIBLE) web.reload()
+            },
+            MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() }
+        )
+        var i = 0
+        while (i < items.size) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            for (j in 0 until 4) {
+                val item = items.getOrNull(i + j)
+                if (item == null) row.addView(View(this), lp(0, 1, 1f))
+                else row.addView(iconButton(item, d), lp(0, WRAP, 1f))
+            }
+            box.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(18) })
+            i += 4
+        }
+
+        fun pair(a: View, b: View) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.addView(a, lp(0, WRAP, 1f).apply { rightMargin = dp(5) })
+            r.addView(b, lp(0, WRAP, 1f).apply { leftMargin = dp(5) })
+            box.addView(r, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+        }
+
+        val spaceTop = View(this)
+        box.addView(spaceTop, lp(MATCH, dp(8)))
+
+        pair(
+            tile("БЛОК ТРЕКЕРОВ", { if (blockTrackers) "ВКЛ" else "ВЫКЛ" }, { blockTrackers }) {
+                blockTrackers = !blockTrackers
+            },
+            tile("ВЕРСИЯ ДЛЯ ПК", { if (desktop) "ВКЛ" else "ВЫКЛ" }, { desktop }) {
+                desktop = !desktop
+                applyUA()
+            }
+        )
+        pair(
+            tile("ПОИСКОВИК", { engine }, { false }) { showEngines(d) },
+            tile("ЗАБЛОКИРОВАНО", { blockedCount.get().toString() }, { false }) { }
+        )
+        d.show()
+    }
+
+    private fun showEngines(parent: Dialog) {
+        val (d, box) = newSheet()
+        box.addView(tv("Поисковик", 24f))
+        for (name in engines.keys) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(0, dp(14), 0, dp(14))
+            val dot = View(this)
+            dot.background = if (name == engine) circle(RED) else circle(Color.TRANSPARENT, SUB)
+            row.addView(dot, lp(dp(16), dp(16)).apply { rightMargin = dp(16) })
+            row.addView(tv(name, 17f))
+            row.setOnClickListener {
+                engine = name
+                d.dismiss()
+                parent.dismiss()
+            }
+            box.addView(row)
+        }
+        d.show()
+    }
+
+    private fun showList(title: String, key: String) {
+        val (d, box) = newSheet()
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.addView(tv(title, 24f), lp(0, WRAP, 1f))
+        if (key == "history") {
+            val clear = tv("Очистить", 14f, RED)
+            clear.setPadding(dp(12), dp(8), dp(4), dp(8))
+            clear.setOnClickListener {
+                writeList("history", emptyList())
+                d.dismiss()
+            }
+            head.addView(clear)
+        }
+        box.addView(head)
+
+        val list = readList(key)
+        val holder = LinearLayout(this)
+        holder.orientation = LinearLayout.VERTICAL
+        if (list.isEmpty()) {
+            val e = tv("Пусто", 15f, SUB)
+            e.setPadding(0, dp(20), 0, dp(20))
+            holder.addView(e)
+        }
+        for (entry in list) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.VERTICAL
+            row.setPadding(0, dp(10), 0, dp(10))
+            val a = tv(entry[0], 16f)
+            a.isSingleLine = true
+            a.ellipsize = TextUtils.TruncateAt.END
+            val b = tv(entry[1], 12f, SUB)
+            b.isSingleLine = true
+            b.ellipsize = TextUtils.TruncateAt.END
+            row.addView(a)
+            row.addView(b)
+            row.setOnClickListener {
+                d.dismiss()
+                load(entry[1])
+            }
+            row.setOnLongClickListener {
+                val cur = readList(key)
+                cur.removeAll { it[1] == entry[1] }
+                writeList(key, cur)
+                holder.removeView(row)
+                toast("Удалено")
+                true
+            }
+            holder.addView(row)
+        }
+        val sv = ScrollView(this)
+        sv.addView(holder)
+        val h = if (list.size > 6) (resources.displayMetrics.heightPixels * 0.5).toInt() else WRAP
+        box.addView(sv, lp(MATCH, h).apply { topMargin = dp(8) })
+        if (list.isNotEmpty()) {
+            box.addView(tv("Долгое нажатие — удалить запись", 11f, SUB), lp(WRAP, WRAP).apply { topMargin = dp(10) })
+        }
+        d.show()
+    }
+
+    // ---------- actions ----------
+
+    private fun showFind() {
+        if (browseView.visibility != View.VISIBLE) {
+            toast("Сначала откройте страницу")
+            return
+        }
+        findBar.visibility = View.VISIBLE
+        findInput.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+            .showSoftInput(findInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun closeFind() {
+        web.clearMatches()
+        findInput.setText("")
+        hideKeyboard(findInput)
+        findBar.visibility = View.GONE
+    }
+
+    private fun shareCurrent() {
+        if (browseView.visibility != View.VISIBLE) {
+            toast("Сначала откройте страницу")
+            return
+        }
+        val u = web.url ?: return
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "text/plain"
+        i.putExtra(Intent.EXTRA_TEXT, u)
+        startActivity(Intent.createChooser(i, "Поделиться"))
+    }
+
+    private fun clearAll() {
+        web.clearCache(true)
+        web.clearHistory()
+        CookieManager.getInstance().removeAllCookies(null)
+        WebStorage.getInstance().deleteAllData()
+        writeList("history", emptyList())
+        toast("Данные очищены")
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+        if (findBar.visibility == View.VISIBLE) {
+            closeFind()
+            return
+        }
+        if (browseView.visibility == View.VISIBLE) {
+            if (web.canGoBack()) web.goBack() else showHome()
+        } else {
+            super.onBackPressed()
+        }
     }
 }
