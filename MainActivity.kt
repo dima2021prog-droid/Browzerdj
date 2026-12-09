@@ -3,6 +3,7 @@ package com.dark.browser
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.webkit.JavascriptInterface
 import android.util.Base64
 import android.security.keystore.KeyGenParameterSpec
