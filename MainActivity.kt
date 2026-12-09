@@ -209,6 +209,7 @@ class MainActivity : Activity() {
 
     // ---------- encrypted local password vault ----------
     private val passwordKeyAlias = "dark_browser_password_vault_v1"
+    @Volatile private var passwordBridgeToken = ""
 
     private fun passwordKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -259,7 +260,7 @@ class MainActivity : Activity() {
         return try {
             val uri = Uri.parse(web.url ?: return null)
             if (uri.scheme != "https" || uri.host.isNullOrBlank()) null
-            else uri.buildUpon().encodedPath("").clearQuery().fragment(null).build().toString().trimEnd('/')
+            else "https://" + uri.host.lowercase() + if (uri.port != -1 && uri.port != 443) ":${uri.port}" else ""
         } catch (_: Exception) { null }
     }
 
@@ -357,22 +358,25 @@ class MainActivity : Activity() {
 
     private inner class PasswordBridge {
         @JavascriptInterface
-        fun onSave(username: String?, password: String?) {
+        fun onSave(token: String?, username: String?, password: String?) {
             runOnUiThread {
-                if (password != null) savePasswordCandidate(username ?: "", password)
+                if (token == passwordBridgeToken && password != null) savePasswordCandidate(username ?: "", password)
             }
         }
 
         @JavascriptInterface
-        fun onFillRequest() {
-            runOnUiThread { requestPasswordFill() }
+        fun onFillRequest(token: String?) {
+            runOnUiThread { if (token == passwordBridgeToken) requestPasswordFill() }
         }
     }
 
     private fun installPasswordObserver(view: WebView) {
+        val token = UUID.randomUUID().toString()
+        passwordBridgeToken = token
         val script = """
             (function(){
-              if(window.__darkPasswordObserverInstalled) return;
+              if(window.top!==window || window.__darkPasswordObserverInstalled) return;
+              var bridgeToken=${JSONObject.quote(token)};
               window.__darkPasswordObserverInstalled=true;
               var last=0;
               document.addEventListener('submit',function(e){
@@ -383,12 +387,12 @@ class MainActivity : Activity() {
                 var fields=Array.from(form.querySelectorAll('input'));
                 var user=fields.find(function(x){return x!==pw && (x.autocomplete==='username' || x.type==='email');}) ||
                   fields.find(function(x){return x!==pw && !['hidden','password','submit','button','checkbox','radio'].includes(x.type);});
-                if(window.DarkBrowserVault) window.DarkBrowserVault.onSave(user ? user.value : '',pw.value);
+                if(window.DarkBrowserVault) window.DarkBrowserVault.onSave(bridgeToken,user ? user.value : '',pw.value);
               },true);
               document.addEventListener('focusin',function(e){
                 if(e.target && e.target.tagName==='INPUT' && e.target.type==='password'){
                   var now=Date.now();
-                  if(now-last>1800 && window.DarkBrowserVault){last=now;window.DarkBrowserVault.onFillRequest();}
+                  if(now-last>1800 && window.DarkBrowserVault){last=now;window.DarkBrowserVault.onFillRequest(bridgeToken);}
                 }
               },true);
             })();
