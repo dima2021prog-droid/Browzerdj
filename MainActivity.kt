@@ -1,6 +1,18 @@
 package com.dark.browser
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.webkit.JavascriptInterface
+import android.util.Base64
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import java.util.UUID
 import android.app.DownloadManager
 import android.app.Dialog
 import android.content.Intent
@@ -193,6 +205,246 @@ class MainActivity : Activity() {
         list.add(0, arrayOf(web.title ?: u, u))
         writeList("bookmarks", list)
         toast("Добавлено в закладки")
+    }
+
+    // ---------- encrypted local password vault ----------
+    private val passwordKeyAlias = "dark_browser_password_vault_v1"
+
+    private fun passwordKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getKey(passwordKeyAlias, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                passwordKeyAlias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    private fun readPasswords(): MutableList<JSONObject> {
+        val encoded = prefs.getString("password_vault_encrypted", null) ?: return mutableListOf()
+        val packed = Base64.decode(encoded, Base64.NO_WRAP)
+        require(packed.size > 12) { "Повреждено хранилище паролей" }
+        val iv = packed.copyOfRange(0, 12)
+        val encrypted = packed.copyOfRange(12, packed.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, passwordKey(), GCMParameterSpec(128, iv))
+        val json = String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        val array = JSONArray(json)
+        val out = mutableListOf<JSONObject>()
+        for (i in 0 until array.length()) out.add(array.getJSONObject(i))
+        return out
+    }
+
+    private fun writePasswords(items: List<JSONObject>) {
+        val array = JSONArray()
+        items.forEach { array.put(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, passwordKey())
+        val encrypted = cipher.doFinal(array.toString().toByteArray(Charsets.UTF_8))
+        val packed = cipher.iv + encrypted
+        check(prefs.edit().putString("password_vault_encrypted", Base64.encodeToString(packed, Base64.NO_WRAP)).commit()) {
+            "Не удалось записать хранилище"
+        }
+    }
+
+    private fun secureOrigin(): String? {
+        return try {
+            val uri = Uri.parse(web.url ?: return null)
+            if (uri.scheme != "https" || uri.host.isNullOrBlank()) null
+            else uri.buildUpon().encodedPath("").clearQuery().fragment(null).build().toString().trimEnd('/')
+        } catch (_: Exception) { null }
+    }
+
+    private fun savePasswordCandidate(usernameRaw: String, password: String) {
+        val origin = secureOrigin() ?: return
+        val username = usernameRaw.take(512).trim()
+        if (password.isEmpty() || password.length > 4096) return
+        try { readPasswords() } catch (_: Exception) {
+            toast("Не удалось открыть хранилище паролей")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Сохранить пароль?")
+            .setMessage("${origin}\nЛогин: ${username.ifBlank { "не определён" }}")
+            .setNegativeButton("Не сохранять", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                if (secureOrigin() != origin) {
+                    toast("Страница изменилась — пароль не сохранён")
+                    return@setPositiveButton
+                }
+                try {
+                    val updated = readPasswords()
+                    val index = updated.indexOfFirst {
+                        it.optString("origin") == origin && it.optString("username") == username
+                    }
+                    val item = JSONObject()
+                        .put("id", if (index >= 0) updated[index].optString("id") else UUID.randomUUID().toString())
+                        .put("origin", origin)
+                        .put("username", username)
+                        .put("password", password)
+                    if (index >= 0) updated[index] = item else updated.add(0, item)
+                    writePasswords(updated)
+                    toast("Пароль сохранён на устройстве")
+                } catch (_: Exception) {
+                    toast("Не удалось зашифровать или сохранить пароль")
+                }
+            }
+            .show()
+    }
+
+    private fun requestPasswordFill() {
+        val origin = secureOrigin() ?: return
+        val items = try {
+            readPasswords().filter { it.optString("origin") == origin }
+        } catch (_: Exception) {
+            toast("Не удалось открыть хранилище паролей")
+            return
+        }
+        if (items.isEmpty()) return
+        fun confirmFill(item: JSONObject) {
+            val username = item.optString("username")
+            val password = item.optString("password")
+            AlertDialog.Builder(this)
+                .setTitle("Заполнить пароль?")
+                .setMessage("${origin}\nЛогин: ${username.ifBlank { "не указан" }}")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Заполнить") { _, _ ->
+                    if (secureOrigin() != origin) {
+                        toast("Страница изменилась — данные не заполнены")
+                        return@setPositiveButton
+                    }
+                    val script = """
+                        (function(){
+                          var u=${JSONObject.quote(username)}, p=${JSONObject.quote(password)};
+                          var fields=Array.from(document.querySelectorAll('input'));
+                          var pw=document.activeElement && document.activeElement.type==='password'
+                            ? document.activeElement : fields.find(function(x){return x.type==='password'});
+                          if(!pw) return;
+                          var form=pw.form || document;
+                          var user=Array.from(form.querySelectorAll('input')).find(function(x){
+                            return x!==pw && (x.autocomplete==='username' || x.type==='email');
+                          }) || Array.from(form.querySelectorAll('input')).find(function(x){
+                            return x!==pw && !['hidden','password','submit','button','checkbox','radio'].includes(x.type);
+                          });
+                          function setv(el,v){if(!el)return;var s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}
+                          setv(user,u);setv(pw,p);
+                        })();
+                    """.trimIndent()
+                    web.evaluateJavascript(script, null)
+                    toast("Данные заполнены")
+                }
+                .show()
+        }
+        if (items.size == 1) {
+            confirmFill(items.first())
+        } else {
+            val labels = items.map { it.optString("username").ifBlank { "Без логина" } }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("Выберите аккаунт")
+                .setItems(labels) { _, which -> confirmFill(items[which]) }
+                .setNegativeButton("Отмена", null)
+                .show()
+        }
+    }
+
+    private inner class PasswordBridge {
+        @JavascriptInterface
+        fun onSave(username: String?, password: String?) {
+            runOnUiThread {
+                if (password != null) savePasswordCandidate(username ?: "", password)
+            }
+        }
+
+        @JavascriptInterface
+        fun onFillRequest() {
+            runOnUiThread { requestPasswordFill() }
+        }
+    }
+
+    private fun installPasswordObserver(view: WebView) {
+        val script = """
+            (function(){
+              if(window.__darkPasswordObserverInstalled) return;
+              window.__darkPasswordObserverInstalled=true;
+              var last=0;
+              document.addEventListener('submit',function(e){
+                var form=e.target;
+                if(!form || !form.querySelector) return;
+                var pw=form.querySelector('input[type="password"]');
+                if(!pw || !pw.value) return;
+                var fields=Array.from(form.querySelectorAll('input'));
+                var user=fields.find(function(x){return x!==pw && (x.autocomplete==='username' || x.type==='email');}) ||
+                  fields.find(function(x){return x!==pw && !['hidden','password','submit','button','checkbox','radio'].includes(x.type);});
+                if(window.DarkBrowserVault) window.DarkBrowserVault.onSave(user ? user.value : '',pw.value);
+              },true);
+              document.addEventListener('focusin',function(e){
+                if(e.target && e.target.tagName==='INPUT' && e.target.type==='password'){
+                  var now=Date.now();
+                  if(now-last>1800 && window.DarkBrowserVault){last=now;window.DarkBrowserVault.onFillRequest();}
+                }
+              },true);
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(script, null)
+    }
+
+    private fun showPasswords() {
+        val (d, box) = newSheet()
+        box.addView(tv("Менеджер паролей", 24f))
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this)
+        scroll.addView(holder)
+        box.addView(scroll, lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        fun render() {
+            holder.removeAllViews()
+            val items = try { readPasswords() } catch (_: Exception) {
+                holder.addView(tv("Не удалось расшифровать хранилище. Данные не удалены.", 14f, SUB))
+                return
+            }
+            if (items.isEmpty()) {
+                holder.addView(tv("Сохранённых паролей пока нет. На HTTPS-сайтах браузер предложит сохранить данные после входа или регистрации.", 14f, SUB))
+            }
+            items.forEach { item ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                    background = rounded(PANEL, 16, STROKE)
+                }
+                val origin = item.optString("origin")
+                val username = item.optString("username")
+                row.addView(tv(origin, 14f))
+                row.addView(tv(username.ifBlank { "Логин не указан" }, 12f, SUB), lp(MATCH, WRAP).apply { topMargin = dp(4) })
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(pillButton("Копировать", true) {
+                    try {
+                        val clip = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        clip.setPrimaryClip(ClipData.newPlainText("Пароль", item.optString("password")))
+                        toast("Пароль скопирован")
+                    } catch (_: Exception) { toast("Не удалось скопировать пароль") }
+                })
+                actions.addView(pillButton("Удалить", false) {
+                    try {
+                        val current = readPasswords()
+                        current.removeAll { it.optString("id") == item.optString("id") }
+                        writePasswords(current)
+                        render()
+                        toast("Запись удалена")
+                    } catch (_: Exception) { toast("Не удалось удалить запись") }
+                }, lp(WRAP, WRAP).apply { leftMargin = dp(8) })
+                row.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+                holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            }
+        }
+        render()
+        d.show()
     }
 
     // ---------- screens ----------
@@ -474,6 +726,7 @@ class MainActivity : Activity() {
     private fun setupWeb() {
         web.setBackgroundColor(BG)
         web.settings.javaScriptEnabled = true
+        web.addJavascriptInterface(PasswordBridge(), "DarkBrowserVault")
         web.settings.domStorageEnabled = true
         web.settings.builtInZoomControls = true
         web.settings.displayZoomControls = false
@@ -495,6 +748,7 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 addHistory(view.title ?: url, url)
                 runScripts(view, url)
+                installPasswordObserver(view)
             }
 
             override fun shouldInterceptRequest(
@@ -850,6 +1104,7 @@ class MainActivity : Activity() {
             MenuItem(android.R.drawable.ic_menu_add, "В закладки") { addBookmark() },
             MenuItem(android.R.drawable.ic_menu_recent_history, "История") { showList("История", "history") },
             MenuItem(android.R.drawable.ic_menu_search, "Поиск") { showFind() },
+            MenuItem(android.R.drawable.ic_lock_lock, "Пароли") { showPasswords() },
             MenuItem(android.R.drawable.ic_menu_share, "Поделиться") { shareCurrent() },
             MenuItem(android.R.drawable.ic_menu_delete, "Очистить") { clearAll() },
             MenuItem(android.R.drawable.ic_menu_rotate, "Обновить") {
