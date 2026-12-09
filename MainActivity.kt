@@ -633,7 +633,7 @@ class MainActivity : Activity() {
         private val cablePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#26352B")
             style = Paint.Style.STROKE
-            strokeWidth = dp(2).toFloat()
+            strokeWidth = dp(3).toFloat()
             strokeCap = Paint.Cap.ROUND
         }
         private val socketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -667,10 +667,10 @@ class MainActivity : Activity() {
                 val oneMinus = 1f - t
                 val y = h * (0.18f + 2.96f * oneMinus * t)
                 val color = bulbColors[i]
-                val radius = dp(5).toFloat()
+                val radius = dp(8).toFloat()
                 canvas.drawLine(x, y - dp(7), x, y + dp(1), socketPaint.apply { strokeWidth = dp(2).toFloat() })
                 glowPaint.shader = RadialGradient(
-                    x, y + dp(4), dp(17).toFloat(),
+                    x, y + dp(5), dp(23).toFloat(),
                     intArrayOf((color and 0x00FFFFFF) or 0x55000000, Color.TRANSPARENT),
                     null, Shader.TileMode.CLAMP
                 )
@@ -704,8 +704,9 @@ class MainActivity : Activity() {
 
         val label = tv("●  DARK BROWSER", 12f, SUB)
         label.letterSpacing = 0.2f
-        col.addView(label, lp(MATCH, WRAP))
-        col.addView(garland(62), lp(MATCH, dp(62)))
+        // Keep the garland as the first, unobstructed element on the home screen.
+        col.addView(garland(88), lp(MATCH, dp(88)))
+        col.addView(label, lp(MATCH, WRAP).apply { topMargin = dp(6) })
 
         col.addView(spacer(1f))
 
