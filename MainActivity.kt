@@ -473,8 +473,17 @@ class MainActivity : Activity() {
 
     private fun setupWeb() {
         web.setBackgroundColor(BG)
+        // JavaScript is required for modern sites; keep local-file and mixed-content access disabled.
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        web.settings.allowFileAccess = false
+        web.settings.allowContentAccess = false
+        web.settings.allowFileAccessFromFileURLs = false
+        web.settings.allowUniversalAccessFromFileURLs = false
+        web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            web.settings.safeBrowsingEnabled = true
+        }
         web.settings.builtInZoomControls = true
         web.settings.displayZoomControls = false
         web.settings.loadWithOverviewMode = true
@@ -488,6 +497,16 @@ class MainActivity : Activity() {
         }
         web.clipToOutline = true
         web.webViewClient = object : WebViewClient() {
+            // Only web URLs may navigate inside the browser. Block javascript:, file:, content: and
+            // other non-web schemes from page-controlled navigation.
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest
+            ): Boolean {
+                val scheme = request.url.scheme?.lowercase()
+                return scheme != "http" && scheme != "https"
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 urlBar.setText(url)
             }
