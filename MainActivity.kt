@@ -380,21 +380,35 @@ class MainActivity : Activity() {
               if(window.top!==window || window.__darkPasswordObserverInstalled) return;
               var bridgeToken=${JSONObject.quote(token)};
               window.__darkPasswordObserverInstalled=true;
-              var last=0;
-              document.addEventListener('submit',function(e){
-                var form=e.target;
-                if(!form || !form.querySelector) return;
-                var pw=form.querySelector('input[type="password"]');
-                if(!pw || !pw.value) return;
-                var fields=Array.from(form.querySelectorAll('input'));
+              var lastFill=0, lastSave=0;
+              function inspectAndOffer(form){
+                form=form && form.querySelector ? form : document;
+                var pw=form.querySelector('input[type="password"]') ||
+                  document.querySelector('input[type="password"]');
+                if(!pw || !pw.value || !window.DarkBrowserVault) return;
+                var now=Date.now();
+                if(now-lastSave<3000) return;
+                var scope=pw.form || form;
+                var fields=Array.from(scope.querySelectorAll('input'));
                 var user=fields.find(function(x){return x!==pw && (x.autocomplete==='username' || x.type==='email');}) ||
                   fields.find(function(x){return x!==pw && !['hidden','password','submit','button','checkbox','radio'].includes(x.type);});
-                if(window.DarkBrowserVault) window.DarkBrowserVault.onSave(bridgeToken,user ? user.value : '',pw.value);
+                lastSave=now;
+                window.DarkBrowserVault.onSave(bridgeToken,user ? user.value : '',pw.value);
+              }
+              document.addEventListener('submit',function(e){
+                inspectAndOffer(e.target);
+                setTimeout(function(){inspectAndOffer(e.target);},150);
+              },true);
+              document.addEventListener('click',function(e){
+                var target=e.target && e.target.closest ? e.target.closest('button,input[type="submit"],[role="button"]') : null;
+                if(!target) return;
+                var form=target.form || target.closest('form') || document;
+                setTimeout(function(){inspectAndOffer(form);},250);
               },true);
               document.addEventListener('focusin',function(e){
                 if(e.target && e.target.tagName==='INPUT' && e.target.type==='password'){
                   var now=Date.now();
-                  if(now-last>1800 && window.DarkBrowserVault){last=now;window.DarkBrowserVault.onFillRequest(bridgeToken);}
+                  if(now-lastFill>1800 && window.DarkBrowserVault){lastFill=now;window.DarkBrowserVault.onFillRequest(bridgeToken);}
                 }
               },true);
             })();
