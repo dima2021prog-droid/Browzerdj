@@ -19,6 +19,11 @@ import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -120,6 +125,64 @@ class MainActivity : Activity() {
     private lateinit var findBar: LinearLayout
     private lateinit var findInput: EditText
     private lateinit var blockedText: TextView
+
+
+    // Drawn in native Canvas so the garland stays crisp on every screen density.
+    private inner class HolidayGarlandView(context: android.content.Context) : View(context) {
+        private val wirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(91, 67, 39)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+        }
+        private val bulbColors = intArrayOf(
+            Color.rgb(255, 190, 75), Color.rgb(242, 77, 65),
+            Color.rgb(111, 205, 132), Color.rgb(255, 190, 75)
+        )
+        private val bulbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(210, 255, 255, 235)
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            if (w <= 0f) return
+            val top = dp(8).toFloat()
+            val low = dp(28).toFloat()
+            val mid = dp(17).toFloat()
+            val path = Path().apply {
+                moveTo(0f, top)
+                cubicTo(w * .22f, top, w * .27f, low, w * .5f, mid)
+                cubicTo(w * .73f, low, w * .78f, top, w, top)
+            }
+            canvas.drawPath(path, wirePaint)
+            val count = 17
+            for (i in 0 until count) {
+                val x = w * (i + .35f) / count
+                val wave = .5f - .5f * kotlin.math.cos(i.toDouble() / (count - 1) * Math.PI * 4)
+                val y = top + (low - top) * wave.toFloat()
+                val color = bulbColors[i % bulbColors.size]
+                val glowRadius = dp(15).toFloat()
+                bulbPaint.shader = RadialGradient(
+                    x, y + dp(12), glowRadius,
+                    intArrayOf(Color.argb(105, Color.red(color), Color.green(color), Color.blue(color)),
+                        Color.argb(24, Color.red(color), Color.green(color), Color.blue(color)), Color.TRANSPARENT),
+                    floatArrayOf(0f, .48f, 1f), Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(x, y + dp(12), glowRadius, bulbPaint)
+                bulbPaint.shader = null
+                bulbPaint.color = Color.rgb(83, 62, 39)
+                canvas.drawRoundRect(x - dp(3f), y + dp(1f), x + dp(3f), y + dp(8f), dp(2f).toFloat(), dp(2f).toFloat(), bulbPaint)
+                val body = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(x - dp(2f), y + dp(10f), dp(12).toFloat(),
+                        intArrayOf(Color.WHITE, color, Color.rgb(85, 45, 24)),
+                        floatArrayOf(0f, .35f, 1f), Shader.TileMode.CLAMP)
+                }
+                canvas.drawOval(x - dp(5f), y + dp(6f), x + dp(5f), y + dp(21f), body)
+                canvas.drawCircle(x - dp(2f), y + dp(9f), dp(1.6f).toFloat(), highlightPaint)
+            }
+        }
+        private fun dp(value: Float): Float = value * resources.displayMetrics.density
+    }
 
     // ---------- helpers ----------
 
@@ -628,7 +691,7 @@ class MainActivity : Activity() {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.gravity = Gravity.CENTER_HORIZONTAL
-        col.setPadding(dp(20), dp(16), dp(20), dp(20))
+        col.setPadding(dp(20), dp(56), dp(20), dp(20))
 
         val label = tv("●  DARK BROWSER", 12f, SUB)
         label.letterSpacing = 0.2f
@@ -639,8 +702,9 @@ class MainActivity : Activity() {
         val clock = TextClock(this)
         clock.format24Hour = "HH:mm"
         clock.format12Hour = "HH:mm"
-        clock.textSize = 84f
-        clock.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        clock.textSize = 86f
+        clock.letterSpacing = -0.055f
+        clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
         clock.setTextColor(Color.WHITE)
         clock.includeFontPadding = false
         col.addView(clock, lp(WRAP, WRAP))
@@ -649,6 +713,7 @@ class MainActivity : Activity() {
         date.format24Hour = "EEEE, d MMMM"
         date.format12Hour = "EEEE, d MMMM"
         date.textSize = 15f
+        date.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         date.letterSpacing = 0.08f
         date.setTextColor(SUB)
         col.addView(date, lp(WRAP, WRAP).apply { topMargin = dp(6) })
@@ -696,6 +761,7 @@ class MainActivity : Activity() {
     private fun buildBrowse(): LinearLayout {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
+        col.setPadding(0, dp(44), 0, 0)
 
         urlBar = makeInput()
         col.addView(pill(urlBar), lp(MATCH, dp(52)).apply { setMargins(dp(10), dp(8), dp(10), dp(6)) })
@@ -1050,6 +1116,12 @@ class MainActivity : Activity() {
         homeView = buildHome()
         root.addView(homeView, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(browseView, FrameLayout.LayoutParams(MATCH, MATCH))
+        val garland = HolidayGarlandView(this).apply {
+            isClickable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+        }
+        root.addView(garland, FrameLayout.LayoutParams(MATCH, dp(44), Gravity.TOP))
         setContentView(root)
 
         if (desktop) web.settings.userAgentString = DESKTOP_UA
