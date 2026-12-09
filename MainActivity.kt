@@ -678,13 +678,13 @@ class MainActivity : Activity() {
                 glowPaint.shader = null
                 bulbPaint.shader = RadialGradient(
                     x - radius * 0.28f, y + dp(2), radius * 1.8f,
-                    intArrayOf(Color.WHITE, color, (color and 0x00FFFFFF) or 0xFF000000),
+                    intArrayOf(Color.WHITE, color, (color and 0x00FFFFFF) or (0xFF shl 24)),
                     floatArrayOf(0f, 0.38f, 1f), Shader.TileMode.CLAMP
                 )
                 canvas.drawOval(x - radius, y, x + radius, y + radius * 2.0f, bulbPaint)
                 bulbPaint.shader = null
                 canvas.drawCircle(x - radius * 0.25f, y + radius * 0.42f, radius * 0.22f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(190, 255, 255, 255) })
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { setColor(Color.argb(190, 255, 255, 255)) })
             }
         }
     }
