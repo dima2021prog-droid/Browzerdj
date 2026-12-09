@@ -259,8 +259,9 @@ class MainActivity : Activity() {
     private fun secureOrigin(): String? {
         return try {
             val uri = Uri.parse(web.url ?: return null)
-            if (uri.scheme != "https" || uri.host.isNullOrBlank()) null
-            else "https://" + uri.host.lowercase() + if (uri.port != -1 && uri.port != 443) ":${uri.port}" else ""
+            val host = uri.host ?: return null
+            if (uri.scheme != "https" || host.isBlank()) null
+            else "https://" + host.lowercase() + if (uri.port != -1 && uri.port != 443) ":${uri.port}" else ""
         } catch (_: Exception) { null }
     }
 
@@ -371,8 +372,8 @@ class MainActivity : Activity() {
     }
 
     private fun installPasswordObserver(view: WebView) {
-        val token = UUID.randomUUID().toString()
-        passwordBridgeToken = token
+        val token = passwordBridgeToken
+        if (token.isBlank()) return
         val script = """
             (function(){
               if(window.top!==window || window.__darkPasswordObserverInstalled) return;
@@ -746,6 +747,7 @@ class MainActivity : Activity() {
         web.clipToOutline = true
         web.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                passwordBridgeToken = UUID.randomUUID().toString()
                 urlBar.setText(url)
             }
 
