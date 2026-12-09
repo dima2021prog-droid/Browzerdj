@@ -727,7 +727,6 @@ class MainActivity : Activity() {
         d.show()
         ticker.run()
     }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
