@@ -1,6 +1,7 @@
 package com.dark.browser
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
@@ -24,7 +25,7 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var urlBar: EditText
-    private lateinit var progress: ProgressBar
+    private lateinit var loadBar: ProgressBar
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -73,47 +74,44 @@ class MainActivity : Activity() {
                     .hideSoftInputFromWindow(v.windowToken, 0)
                 true
             }
-            setOnFocusChangeListener { v, has -> if (has) (v as EditText).selectAll() }
         }
         root.addView(urlBar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
         ).apply { setMargins(dp(10), dp(8), dp(10), dp(6)) })
 
         // Полоска загрузки
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progressDrawable.setTint(Color.WHITE)
-            visibility = View.GONE
-        }
-        root.addView(progress, LinearLayout.LayoutParams(
+        loadBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        loadBar.max = 100
+        loadBar.progressDrawable.setTint(Color.WHITE)
+        loadBar.visibility = View.GONE
+        root.addView(loadBar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(3)
         ).apply { setMargins(dp(20), 0, dp(20), dp(4)) })
 
         // Страница со скруглёнными углами
-        web = WebView(this).apply {
-            setBackgroundColor(BG)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.builtInZoomControls = true
-            settings.displayZoomControls = false
-            settings.loadWithOverviewMode = true
-            settings.useWideViewPort = true
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, dp(20).toFloat())
-                }
+        web = WebView(this)
+        web.setBackgroundColor(BG)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.builtInZoomControls = true
+        web.settings.displayZoomControls = false
+        web.settings.loadWithOverviewMode = true
+        web.settings.useWideViewPort = true
+        web.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, dp(20).toFloat())
             }
-            clipToOutline = true
-            webViewClient = object : WebViewClient() {
-                override fun onPageStarted(v: WebView, url: String, f: android.graphics.Bitmap?) {
-                    urlBar.setText(url)
-                }
+        }
+        web.clipToOutline = true
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                urlBar.setText(url)
             }
-            webChromeClient = object : WebChromeClient() {
-                override fun onProgressChanged(v: WebView, p: Int) {
-                    progress.progress = p
-                    progress.visibility = if (p in 1..99) View.VISIBLE else View.GONE
-                }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                loadBar.progress = newProgress
+                loadBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
             }
         }
         root.addView(web, LinearLayout.LayoutParams(
@@ -121,7 +119,8 @@ class MainActivity : Activity() {
         ).apply { setMargins(dp(8), 0, dp(8), 0) })
 
         // Нижние кнопки
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
         bar.addView(navButton("‹") { if (web.canGoBack()) web.goBack() })
         bar.addView(navButton("›") { if (web.canGoForward()) web.goForward() })
         bar.addView(navButton("⟳") { web.reload() })
