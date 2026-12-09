@@ -494,6 +494,7 @@ class MainActivity : Activity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 addHistory(view.title ?: url, url)
+                runScripts(view, url)
             }
 
             override fun shouldInterceptRequest(
@@ -854,7 +855,9 @@ class MainActivity : Activity() {
             MenuItem(android.R.drawable.ic_menu_rotate, "Обновить") {
                 if (browseView.visibility == View.VISIBLE) web.reload()
             },
-            MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() }
+            MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() },
+            MenuItem(android.R.drawable.ic_menu_manage, "Дополнения") { showScripts() },
+            MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() }
         )
         var i = 0
         while (i < items.size) {
@@ -976,6 +979,196 @@ class MainActivity : Activity() {
         if (list.isNotEmpty()) {
             box.addView(tv("Долгое нажатие — удалить запись", 11f, SUB), lp(WRAP, WRAP).apply { topMargin = dp(10) })
         }
+        d.show()
+    }
+
+    // ---------- дополнения (свои скрипты) ----------
+
+    private fun readScripts(): MutableList<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        try {
+            val a = JSONArray(prefs.getString("scripts", "[]"))
+            for (i in 0 until a.length()) out.add(a.getJSONObject(i))
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    private fun writeScripts(list: List<JSONObject>) {
+        val a = JSONArray()
+        for (x in list) a.put(x)
+        prefs.edit().putString("scripts", a.toString()).apply()
+    }
+
+    private fun scriptMatches(m: String, url: String): Boolean {
+        val pats = m.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        if (pats.isEmpty() || pats.contains("*")) return true
+        val u = url.lowercase()
+        return pats.any { u.contains(it) }
+    }
+
+    private fun runScripts(view: WebView, url: String) {
+        for (s in readScripts()) {
+            if (!s.optBoolean("e", true)) continue
+            if (!scriptMatches(s.optString("m", "*"), url)) continue
+            val code = s.optString("c", "")
+            if (code.isBlank()) continue
+            view.evaluateJavascript("(function(){try{" + code + "\n}catch(e){}})();", null)
+        }
+    }
+
+    private fun showScripts() {
+        val (d, box) = newSheet()
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.addView(tv("Дополнения", 24f), lp(0, WRAP, 1f))
+        val add = tv("+ Добавить", 14f, RED)
+        add.setPadding(dp(12), dp(8), dp(4), dp(8))
+        add.setOnClickListener {
+            d.dismiss()
+            editScript(null)
+        }
+        head.addView(add)
+        box.addView(head)
+        box.addView(
+            tv("Свои скрипты (JavaScript) для сайтов. Расширения Chrome в Android WebView не работают.", 12f, SUB),
+            lp(WRAP, WRAP).apply { topMargin = dp(6) }
+        )
+
+        val holder = LinearLayout(this)
+        holder.orientation = LinearLayout.VERTICAL
+        val sv = ScrollView(this)
+        sv.addView(holder)
+        box.addView(sv, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+
+        fun render() {
+            holder.removeAllViews()
+            val list = readScripts()
+            if (list.none { it.optString("n") == "Тёмные сайты" }) {
+                holder.addView(
+                    pillButton("Добавить готовое: тёмные сайты", false) {
+                        val o = JSONObject()
+                        o.put("n", "Тёмные сайты")
+                        o.put("m", "*")
+                        o.put(
+                            "c",
+                            """if(!document.getElementById('__dark')){var s=document.createElement('style');s.id='__dark';s.textContent='html{filter:invert(1) hue-rotate(180deg)!important;background:#fff}img,video,picture,canvas{filter:invert(1) hue-rotate(180deg)!important}';document.documentElement.appendChild(s);}"""
+                        )
+                        o.put("e", false)
+                        val l = readScripts()
+                        l.add(0, o)
+                        writeScripts(l)
+                        render()
+                    },
+                    lp(WRAP, WRAP).apply { bottomMargin = dp(10) }
+                )
+            }
+            if (list.isEmpty()) {
+                val e = tv("Скриптов пока нет", 15f, SUB)
+                e.setPadding(0, dp(10), 0, dp(10))
+                holder.addView(e)
+            }
+            for ((idx, s) in list.withIndex()) {
+                val on = s.optBoolean("e", true)
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.VERTICAL
+                row.setPadding(dp(16), dp(14), dp(16), dp(14))
+                row.background = rounded(PANEL, 20, STROKE)
+                val name = tv(s.optString("n", "Скрипт"), 16f)
+                name.isSingleLine = true
+                name.ellipsize = TextUtils.TruncateAt.END
+                row.addView(name)
+                row.addView(
+                    tv("Сайты: " + s.optString("m", "*"), 12f, SUB),
+                    lp(WRAP, WRAP).apply { topMargin = dp(4) }
+                )
+                val btns = LinearLayout(this)
+                btns.orientation = LinearLayout.HORIZONTAL
+                btns.addView(pillButton(if (on) "Включено" else "Выключено", on) {
+                    val cur = readScripts()
+                    cur[idx].put("e", !on)
+                    writeScripts(cur)
+                    render()
+                })
+                btns.addView(
+                    pillButton("Изменить", false) {
+                        d.dismiss()
+                        editScript(idx)
+                    },
+                    lp(WRAP, WRAP).apply { leftMargin = dp(8) }
+                )
+                btns.addView(
+                    pillButton("Удалить", false) {
+                        val cur = readScripts()
+                        cur.removeAt(idx)
+                        writeScripts(cur)
+                        render()
+                    },
+                    lp(WRAP, WRAP).apply { leftMargin = dp(8) }
+                )
+                row.addView(btns, lp(WRAP, WRAP).apply { topMargin = dp(12) })
+                holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            }
+        }
+        render()
+        d.show()
+    }
+
+    private fun editScript(idx: Int?) {
+        val list = readScripts()
+        val cur = if (idx != null && idx < list.size) list[idx] else null
+        val (d, box) = newSheet()
+        d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        box.addView(tv(if (cur == null) "Новый скрипт" else "Изменить скрипт", 24f))
+
+        fun field(hintText: String, value: String, lines: Int): EditText {
+            val e = EditText(this)
+            e.hint = hintText
+            e.setHintTextColor(SUB)
+            e.setTextColor(Color.WHITE)
+            e.textSize = 14f
+            e.setText(value)
+            e.background = rounded(PANEL, 16, STROKE)
+            e.setPadding(dp(14), dp(10), dp(14), dp(10))
+            if (lines > 1) {
+                e.minLines = lines
+                e.gravity = Gravity.TOP
+                e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            } else {
+                e.isSingleLine = true
+            }
+            box.addView(e, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+            return e
+        }
+
+        val name = field("Название", cur?.optString("n") ?: "", 1)
+        val site = field("Сайты через запятую (* — все)", cur?.optString("m") ?: "*", 1)
+        val code = field("JavaScript-код", cur?.optString("c") ?: "", 6)
+
+        val btns = LinearLayout(this)
+        btns.orientation = LinearLayout.HORIZONTAL
+        btns.addView(pillButton("Сохранить", true) {
+            val o = JSONObject()
+            o.put("n", name.text.toString().trim().ifEmpty { "Скрипт" })
+            o.put("m", site.text.toString().trim().ifEmpty { "*" })
+            o.put("c", code.text.toString())
+            o.put("e", cur?.optBoolean("e", true) ?: true)
+            val l = readScripts()
+            if (idx != null && idx < l.size) l[idx] = o else l.add(0, o)
+            writeScripts(l)
+            d.dismiss()
+            showScripts()
+        })
+        btns.addView(
+            pillButton("Отмена", false) {
+                d.dismiss()
+                showScripts()
+            },
+            lp(WRAP, WRAP).apply { leftMargin = dp(8) }
+        )
+        box.addView(btns, lp(WRAP, WRAP).apply { topMargin = dp(14) })
         d.show()
     }
 
