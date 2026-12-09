@@ -1145,8 +1145,12 @@ class MainActivity : Activity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         blockedCount.set(prefs.getInt("blocked", 0))
         val updateFilter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(updateDownloadReceiver, updateFilter, Context.RECEIVER_NOT_EXPORTED)
-        else @Suppress("DEPRECATION") registerReceiver(updateDownloadReceiver, updateFilter)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(updateDownloadReceiver, updateFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(updateDownloadReceiver, updateFilter)
+        }
         updateReceiverRegistered = true
 
         val root = FrameLayout(this)
@@ -1402,8 +1406,8 @@ class MainActivity : Activity() {
             },
             MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() },
             MenuItem(android.R.drawable.ic_menu_manage, "Дополнения") { showScripts() },
-            MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() }
-            ,MenuItem(android.R.drawable.ic_menu_upload, "Обновления") { checkForUpdates() }
+            MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() },
+            MenuItem(android.R.drawable.ic_menu_upload, "Обновления") { checkForUpdates() }
         )
         var i = 0
         while (i < items.size) {
