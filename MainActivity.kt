@@ -1,6 +1,7 @@
 package com.dark.browser
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.app.Dialog
 import android.content.Intent
 import android.graphics.Bitmap
@@ -11,6 +12,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -24,6 +26,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -448,6 +451,31 @@ class MainActivity : Activity() {
                 loadBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
             }
         }
+        web.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            try {
+                val req = DownloadManager.Request(Uri.parse(url))
+                req.setMimeType(mimetype)
+                req.addRequestHeader("User-Agent", userAgent)
+                val cookie = CookieManager.getInstance().getCookie(url)
+                if (cookie != null) req.addRequestHeader("Cookie", cookie)
+                val name = URLUtil.guessFileName(url, contentDisposition, mimetype)
+                req.setTitle(name)
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                toast("Загрузка: $name")
+            } catch (e: Exception) {
+                toast("Не удалось скачать файл")
+            }
+        }
+    }
+
+    private fun openDownloads() {
+        try {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+        } catch (e: Exception) {
+            toast("Не удалось открыть загрузки")
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -576,7 +604,7 @@ class MainActivity : Activity() {
             MenuItem(android.R.drawable.ic_menu_rotate, "Обновить") {
                 if (browseView.visibility == View.VISIBLE) web.reload()
             },
-            MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() }
+            MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { openDownloads() }
         )
         var i = 0
         while (i < items.size) {
