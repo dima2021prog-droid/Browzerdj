@@ -1,7 +1,16 @@
-name: Build APK
+name: Build and publish Dark Browser
+
 on:
   push:
+    branches:
+      - feature-local-password-manager
+    tags:
+      - "v*"
   workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,45 +21,62 @@ jobs:
       SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      - name: Arrange folders
+
+      - name: Arrange Android project
         run: |
           mkdir -p app/src/main/java/com/dark/browser
           mv MainActivity.kt app/src/main/java/com/dark/browser/
           mv AndroidManifest.xml app/src/main/
           mv app-build.gradle.kts app/build.gradle.kts
+
+      - name: Read app version
+        id: version
+        run: |
+          VERSION=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          if [ -z "$VERSION" ]; then
+            echo "Could not read versionName from app-build.gradle.kts"
+            exit 1
+          fi
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "App version: $VERSION"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
+
       - name: Prepare release signing key
-        if: ${{ env.SIGNING_KEY_BASE64 != '' }}
+        if: ${{ env.SIGNING_KEY_BASE64 != '' && env.SIGNING_STORE_PASSWORD != '' && env.SIGNING_KEY_ALIAS != '' && env.SIGNING_KEY_PASSWORD != '' }}
         run: |
           echo "$SIGNING_KEY_BASE64" | base64 --decode > app/release.keystore
           echo "ANDROID_SIGNING_STORE_FILE=app/release.keystore" >> "$GITHUB_ENV"
           echo "ANDROID_SIGNING_STORE_PASSWORD=$SIGNING_STORE_PASSWORD" >> "$GITHUB_ENV"
           echo "ANDROID_SIGNING_KEY_ALIAS=$SIGNING_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ANDROID_SIGNING_KEY_PASSWORD=$SIGNING_KEY_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Build debug APK
         run: gradle assembleDebug
+
       - name: Build signed release APK
         if: ${{ env.SIGNING_KEY_BASE64 != '' && env.SIGNING_STORE_PASSWORD != '' && env.SIGNING_KEY_ALIAS != '' && env.SIGNING_KEY_PASSWORD != '' }}
         run: gradle assembleRelease
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DarkBrowser-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Upload signed release APK
-        if: ${{ env.SIGNING_KEY_BASE64 != '' && env.SIGNING_STORE_PASSWORD != '' && env.SIGNING_KEY_ALIAS != '' && env.SIGNING_KEY_PASSWORD != '' }}
+
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: DarkBrowser-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
-      - name: Publish GitHub Release
-        if: ${{ startsWith(github.ref, 'refs/tags/v') && env.SIGNING_KEY_BASE64 != '' && env.SIGNING_STORE_PASSWORD != '' && env.SIGNING_KEY_ALIAS != '' && env.SIGNING_KEY_PASSWORD != '' }}
+          name: DarkBrowser-debug-${{ steps.version.outputs.name }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish versioned GitHub Release
+        if: ${{ env.SIGNING_KEY_BASE64 != '' && env.SIGNING_STORE_PASSWORD != '' && env.SIGNING_KEY_ALIAS != '' && env.SIGNING_KEY_PASSWORD != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/feature-local-password-manager') || startsWith(github.ref, 'refs/tags/v')) }}
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.version.outputs.name }}
+          name: Dark Browser v${{ steps.version.outputs.name }}
+          target_commitish: ${{ github.sha }}
           files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true
