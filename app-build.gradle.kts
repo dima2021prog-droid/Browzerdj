@@ -9,8 +9,8 @@ android {
         applicationId = "com.dark.browser"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "1.0.7"
     }
     signingConfigs {
         create("release") {
@@ -21,7 +21,7 @@ android {
             keyPassword = System.getenv("ANDROID_SIGNING_KEY_PASSWORD")
         }
     }
-    buildTypes {
+    dependencies {\n        implementation("androidx.biometric:biometric:1.1.0")\n    }\n    buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
