@@ -1,5 +1,10 @@
 package com.dark.browser
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
@@ -198,6 +203,11 @@ class MainActivity : FragmentActivity() {
     private lateinit var findBar: LinearLayout
     private lateinit var findInput: EditText
     private lateinit var blockedText: TextView
+    private var weatherCard: LinearLayout? = null
+    private var weatherStatus: TextView? = null
+    private var weatherTemp: TextView? = null
+    private var weatherDetails: TextView? = null
+    private val weatherPermissionRequest = 7301
 
     // ---------- helpers ----------
 
@@ -702,6 +712,125 @@ class MainActivity : FragmentActivity() {
 
     // ---------- build UI ----------
 
+    private fun weatherCodeDescription(code: Int): String = when (code) {
+        0 -> "Ясно"
+        1, 2 -> "Преимущественно ясно"
+        3 -> "Облачно"
+        45, 48 -> "Туман"
+        51, 53, 55 -> "Морось"
+        56, 57 -> "Ледяная морось"
+        61, 63, 65 -> "Дождь"
+        66, 67 -> "Ледяной дождь"
+        71, 73, 75, 77 -> "Снег"
+        80, 81, 82 -> "Ливень"
+        85, 86 -> "Снегопад"
+        95, 96, 99 -> "Гроза"
+        else -> "Погода"
+    }
+
+    private fun refreshWeather() {
+        val card = weatherCard ?: return
+        val hasPermission = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            weatherStatus?.text = "Погода по местоположению телефона"
+            weatherTemp?.text = "Нажмите, чтобы разрешить доступ"
+            weatherDetails?.text = "Город определится автоматически"
+            card.setOnClickListener {
+                requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), weatherPermissionRequest)
+            }
+            return
+        }
+        weatherStatus?.text = "Определяем местоположение…"
+        weatherTemp?.text = "—"
+        weatherDetails?.text = "Получаем прогноз"
+        card.setOnClickListener { fetchPhoneLocation() }
+        fetchPhoneLocation()
+    }
+
+    @Suppress("MissingPermission")
+    private fun fetchPhoneLocation() {
+        val manager = getSystemService(LOCATION_SERVICE) as LocationManager
+        try {
+            val provider = when {
+                manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                manager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                else -> null
+            }
+            if (provider == null) {
+                weatherTemp?.text = "Геолокация выключена"
+                weatherDetails?.text = "Включите местоположение телефона"
+                return
+            }
+            val cached = manager.getLastKnownLocation(provider)
+            if (cached != null && System.currentTimeMillis() - cached.time < 30 * 60 * 1000L) {
+                loadWeather(cached)
+                return
+            }
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    try { manager.removeUpdates(this) } catch (_: Exception) {}
+                    loadWeather(location)
+                }
+                @Deprecated("Deprecated in Android")
+                override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+            }
+            manager.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+            handler.postDelayed({ try { manager.removeUpdates(listener) } catch (_: Exception) {
+            } }, 15000L)
+        } catch (_: SecurityException) {
+            weatherTemp?.text = "Нет доступа к геолокации"
+        } catch (e: Exception) {
+            weatherTemp?.text = "Не удалось определить город"
+            weatherDetails?.text = "Нажмите, чтобы повторить"
+        }
+    }
+
+    private fun loadWeather(location: Location) {
+        Thread {
+            try {
+                val url = URL("https://api.open-meteo.com/v1/forecast?latitude=${location.latitude}&longitude=${location.longitude}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto")
+                val connection = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10000
+                    readTimeout = 10000
+                }
+                val json = try { JSONObject(connection.inputStream.bufferedReader().use { it.readText() }) }
+                    finally { connection.disconnect() }
+                val current = json.getJSONObject("current")
+                val daily = json.getJSONObject("daily")
+                val temp = current.getDouble("temperature_2m").toInt()
+                val code = current.getInt("weather_code")
+                val max = daily.getJSONArray("temperature_2m_max").optDouble(0).toInt()
+                val min = daily.getJSONArray("temperature_2m_min").optDouble(0).toInt()
+                runOnUiThread {
+                    weatherStatus?.text = "Погода рядом с вами"
+                    weatherTemp?.text = "${temp}°"
+                    weatherDetails?.text = "${weatherCodeDescription(code)}  ·  Сегодня ${max}° / ${min}°"
+                    weatherCard?.setOnClickListener { loadWeather(location) }
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    weatherStatus?.text = "Погода"
+                    weatherTemp?.text = "Не удалось загрузить"
+                    weatherDetails?.text = "Нажмите, чтобы обновить"
+                }
+            }
+        }.start()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == weatherPermissionRequest) {
+            if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) fetchPhoneLocation()
+            else {
+                weatherTemp?.text = "Доступ не разрешён"
+                weatherDetails?.text = "Разрешите местоположение в настройках Android"
+            }
+        }
+    }
+
     private fun buildHome(): View {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
@@ -741,6 +870,25 @@ class MainActivity : FragmentActivity() {
         col.addView(clock, lp(MATCH, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
         col.addView(spacer(1f))
+
+        val weather = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            background = rounded(PANEL, 18, STROKE)
+        }
+        weatherStatus = tv("Погода по местоположению телефона", 12f, SUB).apply { gravity = Gravity.CENTER }
+        weatherTemp = tv("Загрузка…", 30f).apply {
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        }
+        weatherDetails = tv("Текущая температура и прогноз на сегодня", 12f, SUB).apply { gravity = Gravity.CENTER }
+        weather.addView(weatherStatus, lp(MATCH, WRAP))
+        weather.addView(weatherTemp, lp(MATCH, WRAP))
+        weather.addView(weatherDetails, lp(MATCH, WRAP))
+        weatherCard = weather
+        col.addView(weather, lp(MATCH, WRAP).apply { topMargin = dp(16) })
+        refreshWeather()
 
         homeInput = makeInput()
         col.addView(pill(homeInput), lp(MATCH, dp(58)).apply { topMargin = dp(26) })
