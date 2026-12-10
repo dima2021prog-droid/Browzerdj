@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature-local-password-manager
+      - feature/biometric-home-customization-1.0.7
     tags:
       - "v*"
   workflow_dispatch:
