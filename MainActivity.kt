@@ -58,6 +58,9 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.*
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -123,6 +126,54 @@ class MainActivity : Activity() {
     )
 
     private val prefs by lazy { getSharedPreferences("dark", MODE_PRIVATE) }
+    private lateinit var rootLayout: FrameLayout
+    private var needsBiometricAuth = true
+    private var biometricPrompt: BiometricPrompt? = null
+
+    private val homeAccent: Int
+        get() = try { Color.parseColor(prefs.getString("home_accent", "#E8202A") ?: "#E8202A") }
+        catch (_: Exception) { RED }
+
+    private val homeBackground: Int
+        get() = try { Color.parseColor(prefs.getString("home_background", "#000000") ?: "#000000") }
+        catch (_: Exception) { BG }
+
+    private fun readHomeShortcuts(): MutableList<Array<String>> {
+        val defaults = mutableListOf(
+            arrayOf("Google", "https://www.google.com"),
+            arrayOf("YouTube", "https://m.youtube.com"),
+            arrayOf("Wikipedia", "https://ru.wikipedia.org"),
+            arrayOf("DuckDuckGo", "https://duckduckgo.com")
+        )
+        return try {
+            val a = JSONArray(prefs.getString("home_shortcuts", null) ?: return defaults)
+            val out = mutableListOf<Array<String>>()
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val title = o.optString("title").trim()
+                val url = o.optString("url").trim()
+                if (title.isNotBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
+                    out.add(arrayOf(title.take(24), url))
+                }
+            }
+            out
+        } catch (_: Exception) { defaults }
+    }
+
+    private fun writeHomeShortcuts(items: List<Array<String>>) {
+        val a = JSONArray()
+        items.forEach { a.put(JSONObject().put("title", it[0]).put("url", it[1])) }
+        prefs.edit().putString("home_shortcuts", a.toString()).apply()
+    }
+
+    private fun refreshHomeScreen() {
+        if (!::rootLayout.isInitialized) return
+        val oldIndex = rootLayout.indexOfChild(homeView)
+        rootLayout.removeView(homeView)
+        homeView = buildHome()
+        rootLayout.addView(homeView, oldIndex.coerceAtLeast(0), FrameLayout.LayoutParams(MATCH, MATCH))
+        if (browseView.visibility == View.VISIBLE) homeView.visibility = View.GONE
+    }
     private val blockedCount = AtomicInteger(0)
     private var defaultUA = ""
 
@@ -625,7 +676,7 @@ class MainActivity : Activity() {
         background = rounded(PANEL, 28, STROKE)
         setPadding(dp(20), 0, dp(16), 0)
         val dot = View(context)
-        dot.background = circle(RED)
+        dot.background = circle(homeAccent)
         addView(dot, lp(dp(10), dp(10)).apply { rightMargin = dp(14) })
         addView(input, lp(0, MATCH, 1f))
     }
@@ -656,8 +707,9 @@ class MainActivity : Activity() {
         col.orientation = LinearLayout.VERTICAL
         col.gravity = Gravity.CENTER_HORIZONTAL
         col.setPadding(dp(20), dp(16), dp(20), dp(20))
+        col.setBackgroundColor(homeBackground)
 
-        // iPhone-style lock-screen date above a large translucent clock.
+        // Customizable date and clock.
         col.addView(spacer(1f))
 
         val date = TextClock(this)
@@ -670,6 +722,7 @@ class MainActivity : Activity() {
         date.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         date.setTextColor(Color.argb(245, 255, 255, 255))
         date.includeFontPadding = false
+        date.visibility = if (prefs.getBoolean("home_show_date", true)) View.VISIBLE else View.GONE
         col.addView(date, lp(WRAP, WRAP).apply { bottomMargin = dp(12) })
 
         val clock = TextClock(this)
@@ -684,6 +737,7 @@ class MainActivity : Activity() {
         clock.setTextColor(Color.argb(232, 255, 255, 255))
         clock.includeFontPadding = false
         clock.setShadowLayer(dp(12).toFloat(), 0f, 0f, Color.argb(52, 255, 255, 255))
+        clock.visibility = if (prefs.getBoolean("home_show_clock", true)) View.VISIBLE else View.GONE
         col.addView(clock, lp(MATCH, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
         col.addView(spacer(1f))
@@ -691,35 +745,40 @@ class MainActivity : Activity() {
         homeInput = makeInput()
         col.addView(pill(homeInput), lp(MATCH, dp(58)).apply { topMargin = dp(26) })
 
-        val sc = listOf(
-            Triple("G", "Google", "https://www.google.com"),
-            Triple("Y", "YouTube", "https://m.youtube.com"),
-            Triple("W", "Wikipedia", "https://ru.wikipedia.org"),
-            Triple("D", "DuckDuckGo", "https://duckduckgo.com")
-        )
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        for ((letter, name, url) in sc) {
-            val item = LinearLayout(this)
-            item.orientation = LinearLayout.VERTICAL
-            item.gravity = Gravity.CENTER_HORIZONTAL
-            item.setOnClickListener { load(url) }
-            val c = FrameLayout(this)
-            c.background = circle(PANEL, STROKE)
-            val l = tv(letter, 22f)
-            l.gravity = Gravity.CENTER
-            c.addView(l, FrameLayout.LayoutParams(MATCH, MATCH))
-            item.addView(c, lp(dp(60), dp(60)))
-            val n = tv(name, 12f, SUB)
-            n.gravity = Gravity.CENTER
-            n.maxLines = 1
-            item.addView(n, lp(WRAP, WRAP).apply { topMargin = dp(8) })
-            row.addView(item, lp(0, WRAP, 1f))
+        val shortcuts = readHomeShortcuts().take(8)
+        if (shortcuts.isEmpty()) {
+            val empty = tv("Добавьте свои быстрые ссылки в настройках главного экрана", 13f, SUB)
+            empty.gravity = Gravity.CENTER
+            col.addView(empty, lp(MATCH, WRAP).apply { topMargin = dp(28) })
         }
-        col.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(32) })
+        for (chunk in shortcuts.chunked(4)) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            for ((name, url) in chunk) {
+                val item = LinearLayout(this)
+                item.orientation = LinearLayout.VERTICAL
+                item.gravity = Gravity.CENTER_HORIZONTAL
+                item.setOnClickListener { load(url) }
+                val c = FrameLayout(this)
+                c.background = circle(PANEL, STROKE)
+                val l = tv(name.take(1).uppercase(Locale.getDefault()), 22f)
+                l.gravity = Gravity.CENTER
+                c.addView(l, FrameLayout.LayoutParams(MATCH, MATCH))
+                item.addView(c, lp(dp(60), dp(60)))
+                val n = tv(name, 12f, SUB)
+                n.gravity = Gravity.CENTER
+                n.maxLines = 1
+                n.ellipsize = TextUtils.TruncateAt.END
+                item.addView(n, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+                row.addView(item, lp(0, WRAP, 1f))
+            }
+            repeat(4 - chunk.size) { row.addView(View(this), lp(0, WRAP, 1f)) }
+            col.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(18) })
+        }
 
         blockedText = tv("", 11f, SUB)
         blockedText.letterSpacing = 0.15f
+        blockedText.visibility = if (prefs.getBoolean("home_show_blocked", true)) View.VISIBLE else View.GONE
         col.addView(blockedText, lp(WRAP, WRAP).apply { topMargin = dp(32) })
 
         col.addView(spacer(1f))
@@ -1084,7 +1143,8 @@ class MainActivity : Activity() {
         }
         updateReceiverRegistered = true
 
-        val root = FrameLayout(this)
+        rootLayout = FrameLayout(this)
+        val root = rootLayout
         root.setBackgroundColor(BG)
         root.fitsSystemWindows = true
 
@@ -1092,12 +1152,95 @@ class MainActivity : Activity() {
         homeView = buildHome()
         root.addView(homeView, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(browseView, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (prefs.getBoolean("biometric_lock", false)) root.visibility = View.INVISIBLE
         setContentView(root)
 
         if (desktop) web.settings.userAgentString = DESKTOP_UA
         showHome()
         val data = intent?.dataString
         if (data != null) load(data)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (prefs.getBoolean("biometric_lock", false) && needsBiometricAuth) {
+            authenticateForUnlock()
+        }
+    }
+
+    override fun onStop() {
+        if (prefs.getBoolean("biometric_lock", false) && !isChangingConfigurations) {
+            needsBiometricAuth = true
+            if (::rootLayout.isInitialized) rootLayout.visibility = View.INVISIBLE
+        }
+        super.onStop()
+    }
+
+    private fun authenticateForUnlock() {
+        val manager = BiometricManager.from(this)
+        if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) !=
+            BiometricManager.BIOMETRIC_SUCCESS) {
+            prefs.edit().putBoolean("biometric_lock", false).apply()
+            if (::rootLayout.isInitialized) rootLayout.visibility = View.VISIBLE
+            toast("На устройстве не настроена биометрия. Защита отключена.")
+            return
+        }
+        if (::rootLayout.isInitialized) rootLayout.visibility = View.INVISIBLE
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    needsBiometricAuth = false
+                    if (::rootLayout.isInitialized) rootLayout.visibility = View.VISIBLE
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    toast("Браузер заблокирован")
+                    finish()
+                }
+
+                override fun onAuthenticationFailed() {
+                    toast("Отпечаток не распознан")
+                }
+            }
+        )
+        biometricPrompt = prompt
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Разблокировать Dark Browser")
+            .setSubtitle("Подтвердите личность отпечатком или другой биометрией")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+            .setNegativeButtonText("Закрыть")
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private fun showBiometricSettings() {
+        val enabled = prefs.getBoolean("biometric_lock", false)
+        val message = if (enabled) "Защита включена. При следующем открытии браузер попросит биометрию."
+            else "Включите биометрическую блокировку. Поддерживается отпечаток пальца и доступная на устройстве биометрия."
+        AlertDialog.Builder(this)
+            .setTitle("Защита браузера")
+            .setMessage(message)
+            .setNegativeButton("Закрыть", null)
+            .setPositiveButton(if (enabled) "Отключить" else "Включить") { _, _ ->
+                if (enabled) {
+                    prefs.edit().putBoolean("biometric_lock", false).apply()
+                    needsBiometricAuth = false
+                    rootLayout.visibility = View.VISIBLE
+                    toast("Блокировка отключена")
+                } else {
+                    if (BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) !=
+                        BiometricManager.BIOMETRIC_SUCCESS) {
+                        toast("Сначала настройте отпечаток или биометрию в настройках Android")
+                    } else {
+                        prefs.edit().putBoolean("biometric_lock", true).apply()
+                        needsBiometricAuth = true
+                        authenticateForUnlock()
+                    }
+                }
+            }
+            .show()
     }
 
     override fun onDestroy() {
@@ -1338,7 +1481,9 @@ class MainActivity : Activity() {
             MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() },
             MenuItem(android.R.drawable.ic_menu_manage, "Дополнения") { showScripts() },
             MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() },
-            MenuItem(android.R.drawable.ic_menu_upload, "Обновления") { checkForUpdates() }
+            MenuItem(android.R.drawable.ic_menu_upload, "Обновления") { checkForUpdates() },
+            MenuItem(android.R.drawable.ic_menu_preferences, "Главный экран") { showHomeCustomization() },
+            MenuItem(android.R.drawable.ic_lock_lock, "Отпечаток") { showBiometricSettings() }
         )
         var i = 0
         while (i < items.size) {
@@ -1378,6 +1523,128 @@ class MainActivity : Activity() {
             tile("ЗАБЛОКИРОВАНО", { blockedCount.get().toString() }, { false }) { }
         )
         d.show()
+    }
+
+    private fun showHomeCustomization() {
+        val (d, box) = newSheet()
+        box.addView(tv("Главный экран", 24f))
+        box.addView(tv("Настройте внешний вид и быстрые ссылки", 13f, SUB),
+            lp(MATCH, WRAP).apply { topMargin = dp(6) })
+
+        fun toggleRow(label: String, key: String, defaultValue: Boolean) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(0, dp(12), 0, dp(12))
+            row.addView(tv(label, 16f), lp(0, WRAP, 1f))
+            val sw = Switch(this)
+            sw.isChecked = prefs.getBoolean(key, defaultValue)
+            sw.setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(key, checked).apply()
+                refreshHomeScreen()
+            }
+            row.addView(sw)
+            box.addView(row)
+        }
+        toggleRow("Показывать дату", "home_show_date", true)
+        toggleRow("Показывать часы", "home_show_clock", true)
+        toggleRow("Счётчик блокировок", "home_show_blocked", true)
+
+        val colors = arrayOf("Чёрный", "Тёмно-синий", "Графитовый")
+        val colorValues = arrayOf("#000000", "#071426", "#202124")
+        val colorButton = pillButton("Цвет фона", false) {
+            AlertDialog.Builder(this)
+                .setTitle("Фон главного экрана")
+                .setItems(colors) { _, which ->
+                    prefs.edit().putString("home_background", colorValues[which]).apply()
+                    refreshHomeScreen()
+                }
+                .show()
+        }
+        box.addView(colorButton, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
+        val accentButton = pillButton("Цвет акцента", false) {
+            val names = arrayOf("Красный", "Голубой", "Зелёный", "Фиолетовый")
+            val values = arrayOf("#E8202A", "#36A9E1", "#25B56A", "#9B72CF")
+            AlertDialog.Builder(this).setTitle("Цвет акцента")
+                .setItems(names) { _, which ->
+                    prefs.edit().putString("home_accent", values[which]).apply()
+                    refreshHomeScreen()
+                }.show()
+        }
+        box.addView(accentButton, lp(WRAP, WRAP).apply { topMargin = dp(8) })
+
+        box.addView(pillButton("Добавить быструю ссылку", true) {
+            d.dismiss()
+            editHomeShortcut()
+        }, lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        box.addView(pillButton("Удалить быструю ссылку", false) {
+            val items = readHomeShortcuts()
+            if (items.isEmpty()) {
+                toast("Быстрых ссылок нет")
+            } else {
+                AlertDialog.Builder(this).setTitle("Выберите ссылку")
+                    .setItems(items.map { it[0] }.toTypedArray()) { _, which ->
+                        val updated = readHomeShortcuts()
+                        if (which in updated.indices) {
+                            updated.removeAt(which)
+                            writeHomeShortcuts(updated)
+                            refreshHomeScreen()
+                        }
+                    }.show()
+            }
+        }, lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        box.addView(pillButton("Готово", false) { d.dismiss() },
+            lp(MATCH, WRAP).apply { topMargin = dp(8) })
+        d.show()
+    }
+
+    private fun editHomeShortcut() {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(16), dp(20), dp(4))
+        val name = EditText(this).apply {
+            hint = "Название сайта"
+            setTextColor(Color.WHITE)
+            setHintTextColor(SUB)
+            setSingleLine(true)
+        }
+        val url = EditText(this).apply {
+            hint = "Адрес сайта (https://...)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(SUB)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        box.addView(name)
+        box.addView(url)
+        AlertDialog.Builder(this).setTitle("Новая быстрая ссылка")
+            .setView(box)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Добавить") { _, _ ->
+                val title = name.text.toString().trim()
+                var address = url.text.toString().trim()
+                if (address.isNotBlank() && !address.startsWith("https://") && !address.startsWith("http://")) {
+                    address = "https://$address"
+                }
+                if (title.isBlank() || Uri.parse(address).host.isNullOrBlank() ||
+                    !(address.startsWith("https://") || address.startsWith("http://"))) {
+                    toast("Проверьте название и адрес сайта")
+                    return@setPositiveButton
+                }
+                val items = readHomeShortcuts()
+                if (items.size >= 8) {
+                    toast("Можно добавить не более 8 ссылок")
+                    return@setPositiveButton
+                }
+                if (items.any { it[1].equals(address, true) }) {
+                    toast("Такая ссылка уже есть")
+                    return@setPositiveButton
+                }
+                items.add(arrayOf(title.take(24), address))
+                writeHomeShortcuts(items)
+                refreshHomeScreen()
+            }.show()
     }
 
     private fun showEngines(parent: Dialog) {
