@@ -53,7 +53,7 @@ jobs:
         if: ${{ env.SIGNING_KEY_BASE64 != '' && env.SIGNING_STORE_PASSWORD != '' && env.SIGNING_KEY_ALIAS != '' && env.SIGNING_KEY_PASSWORD != '' }}
         run: |
           echo "$SIGNING_KEY_BASE64" | base64 --decode > app/release.keystore
-          echo "ANDROID_SIGNING_STORE_FILE=app/release.keystore" >> "$GITHUB_ENV"
+          echo "ANDROID_SIGNING_STORE_FILE=release.keystore" >> "$GITHUB_ENV"
           echo "ANDROID_SIGNING_STORE_PASSWORD=$SIGNING_STORE_PASSWORD" >> "$GITHUB_ENV"
           echo "ANDROID_SIGNING_KEY_ALIAS=$SIGNING_KEY_ALIAS" >> "$GITHUB_ENV"
           echo "ANDROID_SIGNING_KEY_PASSWORD=$SIGNING_KEY_PASSWORD" >> "$GITHUB_ENV"
