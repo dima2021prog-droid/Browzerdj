@@ -25,7 +25,8 @@ jobs:
 
       - name: Arrange Android project
         run: |
-          mkdir -p app/src/main/java/com/dark/browser
+          mkdir -p app/src/main/java/com/dark/browser app/src/main/res/drawable-nodpi
+          curl -L --fail --silent --show-error https://raw.githubusercontent.com/dima2021prog-droid/Browzerdjh/feature-windows-home-session/icon.png -o app/src/main/res/drawable-nodpi/ic_launcher.png
           mv MainActivity.kt app/src/main/java/com/dark/browser/
           mv AndroidManifest.xml app/src/main/
           mv app-build.gradle.kts app/build.gradle.kts
