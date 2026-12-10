@@ -22,11 +22,6 @@ import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -653,73 +648,6 @@ class MainActivity : Activity() {
         setOnClickListener { showMenu() }
     }
 
-    // ---------- festive decoration ----------
-
-    private inner class GarlandView : View(this@MainActivity) {
-        private val cablePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#26352B")
-            style = Paint.Style.STROKE
-            strokeWidth = dp(3).toFloat()
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val socketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#8B7650")
-            style = Paint.Style.FILL
-        }
-        private val bulbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val bulbColors = intArrayOf(
-            Color.rgb(255, 66, 54), Color.rgb(255, 194, 70),
-            Color.rgb(85, 220, 130), Color.rgb(80, 170, 255),
-            Color.rgb(255, 80, 110), Color.rgb(255, 214, 110),
-            Color.rgb(100, 230, 160), Color.rgb(100, 175, 255),
-            Color.rgb(255, 90, 70)
-        )
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val w = width.toFloat()
-            if (w <= 0f) return
-            val h = height.toFloat()
-            val path = Path().apply {
-                moveTo(-dp(8).toFloat(), h * 0.18f)
-                cubicTo(w * 0.22f, h * 0.92f, w * 0.72f, h * 0.92f, w + dp(8), h * 0.18f)
-            }
-            canvas.drawPath(path, cablePaint)
-
-            for (i in bulbColors.indices) {
-                val t = (i + 0.5f) / bulbColors.size
-                val x = -dp(8) + (w + dp(16)) * t
-                val oneMinus = 1f - t
-                val y = h * (0.18f + 2.96f * oneMinus * t)
-                val color = bulbColors[i]
-                val radius = dp(8).toFloat()
-                canvas.drawLine(x, y - dp(7), x, y + dp(1), socketPaint.apply { strokeWidth = dp(2).toFloat() })
-                glowPaint.shader = RadialGradient(
-                    x, y + dp(5), dp(23).toFloat(),
-                    intArrayOf((color and 0x00FFFFFF) or 0x55000000, Color.TRANSPARENT),
-                    null, Shader.TileMode.CLAMP
-                )
-                canvas.drawCircle(x, y + dp(4), dp(17).toFloat(), glowPaint)
-                glowPaint.shader = null
-                bulbPaint.shader = RadialGradient(
-                    x - radius * 0.28f, y + dp(2), radius * 1.8f,
-                    intArrayOf(Color.WHITE, color, (color and 0x00FFFFFF) or (0xFF shl 24)),
-                    floatArrayOf(0f, 0.38f, 1f), Shader.TileMode.CLAMP
-                )
-                canvas.drawOval(x - radius, y, x + radius, y + radius * 2.0f, bulbPaint)
-                bulbPaint.shader = null
-                canvas.drawCircle(x - radius * 0.25f, y + radius * 0.42f, radius * 0.22f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { setColor(Color.argb(190, 255, 255, 255)) })
-            }
-        }
-    }
-
-    private fun garland(heightDp: Int = 54) = GarlandView().apply {
-        contentDescription = "Светящаяся новогодняя гирлянда"
-        layoutParams = lp(MATCH, dp(heightDp))
-    }
-
     // ---------- build UI ----------
 
     private fun buildHome(): View {
@@ -728,35 +656,34 @@ class MainActivity : Activity() {
         col.gravity = Gravity.CENTER_HORIZONTAL
         col.setPadding(dp(20), dp(16), dp(20), dp(20))
 
-        val label = tv("●  DARK BROWSER", 12f, SUB)
-        label.letterSpacing = 0.2f
-        // Keep the garland as the first, unobstructed element on the home screen.
-        col.addView(garland(88), lp(MATCH, dp(88)))
-        col.addView(label, lp(MATCH, WRAP).apply { topMargin = dp(6) })
-
+        // iPhone-style lock-screen date above a large translucent clock.
         col.addView(spacer(1f))
+
+        val date = TextClock(this)
+        date.format24Hour = "EEE d MMM"
+        date.format12Hour = "EEE d MMM"
+        date.textSize = 21f
+        date.letterSpacing = 0.02f
+        date.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        date.setTextColor(Color.WHITE)
+        date.includeFontPadding = false
+        col.addView(date, lp(WRAP, WRAP).apply { bottomMargin = dp(18) })
 
         val clock = TextClock(this)
         clock.format24Hour = "HH:mm"
         clock.format12Hour = "h:mm"
-        clock.textSize = 78f
-        clock.letterSpacing = -0.045f
+        clock.textSize = 108f
+        clock.letterSpacing = -0.055f
         clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-        clock.setTextColor(Color.WHITE)
+        clock.setTextColor(Color.argb(218, 255, 255, 255))
         clock.includeFontPadding = false
-        clock.setShadowLayer(dp(12).toFloat(), 0f, 0f, Color.argb(55, 255, 255, 255))
+        clock.setShadowLayer(dp(10).toFloat(), 0f, 0f, Color.argb(45, 255, 255, 255))
         col.addView(clock, lp(WRAP, WRAP))
 
-        val date = TextClock(this)
-        date.format24Hour = "EEEE, d MMMM"
-        date.format12Hour = "EEEE, d MMMM"
-        date.textSize = 15f
-        date.letterSpacing = 0.08f
-        date.setTextColor(SUB)
-        col.addView(date, lp(WRAP, WRAP).apply { topMargin = dp(6) })
+        col.addView(spacer(1f))
 
         homeInput = makeInput()
-        col.addView(pill(homeInput), lp(MATCH, dp(58)).apply { topMargin = dp(32) })
+        col.addView(pill(homeInput), lp(MATCH, dp(58)).apply { topMargin = dp(26) })
 
         val sc = listOf(
             Triple("G", "Google", "https://www.google.com"),
@@ -790,7 +717,6 @@ class MainActivity : Activity() {
         col.addView(blockedText, lp(WRAP, WRAP).apply { topMargin = dp(32) })
 
         col.addView(spacer(1f))
-
         col.addView(menuCircle(), lp(dp(68), dp(68)))
         return col
     }
