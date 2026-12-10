@@ -17,6 +17,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import java.util.UUID
+import java.util.Locale
 import android.app.DownloadManager
 import android.app.Dialog
 import android.content.Intent
@@ -662,23 +663,25 @@ class MainActivity : Activity() {
         val date = TextClock(this)
         date.format24Hour = "EEE d MMM"
         date.format12Hour = "EEE d MMM"
-        date.textSize = 21f
-        date.letterSpacing = 0.02f
+        date.setTextLocale(Locale.ENGLISH)
+        date.textSize = 22f
+        date.letterSpacing = 0.015f
         date.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        date.setTextColor(Color.WHITE)
+        date.setTextColor(Color.argb(245, 255, 255, 255))
         date.includeFontPadding = false
-        col.addView(date, lp(WRAP, WRAP).apply { bottomMargin = dp(18) })
+        col.addView(date, lp(WRAP, WRAP).apply { bottomMargin = dp(12) })
 
         val clock = TextClock(this)
         clock.format24Hour = "HH:mm"
         clock.format12Hour = "h:mm"
-        clock.textSize = 108f
-        clock.letterSpacing = -0.055f
+        clock.setTextLocale(Locale.ENGLISH)
+        clock.textSize = 120f
+        clock.letterSpacing = -0.06f
         clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-        clock.setTextColor(Color.argb(218, 255, 255, 255))
+        clock.setTextColor(Color.argb(232, 255, 255, 255))
         clock.includeFontPadding = false
-        clock.setShadowLayer(dp(10).toFloat(), 0f, 0f, Color.argb(45, 255, 255, 255))
-        col.addView(clock, lp(WRAP, WRAP))
+        clock.setShadowLayer(dp(12).toFloat(), 0f, 0f, Color.argb(52, 255, 255, 255))
+        col.addView(clock, lp(MATCH, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
         col.addView(spacer(1f))
 
