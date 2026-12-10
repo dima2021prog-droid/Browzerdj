@@ -663,7 +663,8 @@ class MainActivity : Activity() {
         val date = TextClock(this)
         date.format24Hour = "EEE d MMM"
         date.format12Hour = "EEE d MMM"
-        date.setTextLocale(Locale.ENGLISH)
+        date.setTextLocale(Locale.getDefault())
+        date.gravity = Gravity.CENTER
         date.textSize = 22f
         date.letterSpacing = 0.015f
         date.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -674,7 +675,9 @@ class MainActivity : Activity() {
         val clock = TextClock(this)
         clock.format24Hour = "HH:mm"
         clock.format12Hour = "h:mm"
-        clock.setTextLocale(Locale.ENGLISH)
+        clock.setTextLocale(Locale.getDefault())
+        clock.gravity = Gravity.CENTER
+        clock.textAlignment = View.TEXT_ALIGNMENT_CENTER
         clock.textSize = 120f
         clock.letterSpacing = -0.06f
         clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
