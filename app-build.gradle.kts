@@ -2,6 +2,10 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+dependencies {
+    implementation("androidx.biometric:biometric:1.1.0")
+}
+
 android {
     namespace = "com.dark.browser"
     compileSdk = 34
@@ -21,7 +25,7 @@ android {
             keyPassword = System.getenv("ANDROID_SIGNING_KEY_PASSWORD")
         }
     }
-    dependencies {\n        implementation("androidx.biometric:biometric:1.1.0")\n    }\n    buildTypes {
+    buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
