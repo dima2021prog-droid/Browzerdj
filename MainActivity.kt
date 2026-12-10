@@ -1,6 +1,23 @@
 package com.dark.browser
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.webkit.JavascriptInterface
+import android.util.Base64
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import java.util.UUID
+import java.util.Locale
 import android.app.DownloadManager
 import android.app.Dialog
 import android.content.Intent
@@ -44,6 +61,8 @@ import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
@@ -54,6 +73,27 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var downloadsDialog: Dialog? = null
+    private var updateDownloadId: Long = -1L
+    private var updateReceiverRegistered = false
+    private val updateDownloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (id != updateDownloadId) return
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val uri = manager.getUriForDownloadedFile(id)
+            if (uri == null) {
+                toast("Не удалось скачать обновление")
+                return
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Обновление скачано")
+                .setMessage("Файл готов. Android попросит подтвердить установку.")
+                .setNegativeButton("Позже", null)
+                .setPositiveButton("Установить") { _, _ -> installDownloadedUpdate(uri) }
+                .show()
+        }
+    }
 
     private val BG = Color.BLACK
     private val PANEL = Color.parseColor("#141414")
@@ -193,6 +233,281 @@ class MainActivity : Activity() {
         list.add(0, arrayOf(web.title ?: u, u))
         writeList("bookmarks", list)
         toast("Добавлено в закладки")
+    }
+
+    // ---------- encrypted local password vault ----------
+    private val passwordKeyAlias = "dark_browser_password_vault_v1"
+    @Volatile private var passwordBridgeToken = ""
+    private data class PendingGooglePassword(
+        val username: String,
+        val password: String,
+        val origin: String,
+        val createdAt: Long
+    )
+    private var pendingGooglePassword: PendingGooglePassword? = null
+
+    private fun passwordKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getKey(passwordKeyAlias, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                passwordKeyAlias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    private fun readPasswords(): MutableList<JSONObject> {
+        val encoded = prefs.getString("password_vault_encrypted", null) ?: return mutableListOf()
+        val packed = Base64.decode(encoded, Base64.NO_WRAP)
+        require(packed.size > 12) { "Повреждено хранилище паролей" }
+        val iv = packed.copyOfRange(0, 12)
+        val encrypted = packed.copyOfRange(12, packed.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, passwordKey(), GCMParameterSpec(128, iv))
+        val json = String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        val array = JSONArray(json)
+        val out = mutableListOf<JSONObject>()
+        for (i in 0 until array.length()) out.add(array.getJSONObject(i))
+        return out
+    }
+
+    private fun writePasswords(items: List<JSONObject>) {
+        val array = JSONArray()
+        items.forEach { array.put(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, passwordKey())
+        val encrypted = cipher.doFinal(array.toString().toByteArray(Charsets.UTF_8))
+        val packed = cipher.iv + encrypted
+        check(prefs.edit().putString("password_vault_encrypted", Base64.encodeToString(packed, Base64.NO_WRAP)).commit()) {
+            "Не удалось записать хранилище"
+        }
+    }
+
+    private fun secureOrigin(): String? {
+        return try {
+            val uri = Uri.parse(web.url ?: return null)
+            val host = uri.host ?: return null
+            if (uri.scheme != "https" || host.isBlank()) null
+            else "https://" + host.lowercase() + if (uri.port != -1 && uri.port != 443) ":${uri.port}" else ""
+        } catch (_: Exception) { null }
+    }
+
+    private fun savePasswordCandidate(usernameRaw: String, password: String, originRaw: String? = null) {
+        val parsedOrigin = try { Uri.parse(originRaw ?: web.url ?: return) } catch (_: Exception) { return }
+        val host = parsedOrigin.host ?: return
+        if (parsedOrigin.scheme != "https" || host.isBlank()) return
+        val origin = "https://" + host.lowercase() +
+            if (parsedOrigin.port != -1 && parsedOrigin.port != 443) ":${parsedOrigin.port}" else ""
+        val username = usernameRaw.take(512).trim()
+        if (password.isEmpty() || password.length > 4096) return
+        try { readPasswords() } catch (_: Exception) {
+            toast("Не удалось открыть хранилище паролей")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Сохранить пароль?")
+            .setMessage("${origin}\nЛогин: ${username.ifBlank { "не определён" }}")
+            .setNegativeButton("Не сохранять", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                try {
+                    val updated = readPasswords()
+                    val index = updated.indexOfFirst {
+                        it.optString("origin") == origin && it.optString("username") == username
+                    }
+                    val item = JSONObject()
+                        .put("id", if (index >= 0) updated[index].optString("id") else UUID.randomUUID().toString())
+                        .put("origin", origin)
+                        .put("username", username)
+                        .put("password", password)
+                    if (index >= 0) updated[index] = item else updated.add(0, item)
+                    writePasswords(updated)
+                    toast("Пароль сохранён на устройстве")
+                } catch (_: Exception) {
+                    toast("Не удалось зашифровать или сохранить пароль")
+                }
+            }
+            .show()
+    }
+
+    private fun requestPasswordFill() {
+        val origin = secureOrigin() ?: return
+        val items = try {
+            readPasswords().filter { it.optString("origin") == origin }
+        } catch (_: Exception) {
+            toast("Не удалось открыть хранилище паролей")
+            return
+        }
+        if (items.isEmpty()) return
+        fun confirmFill(item: JSONObject) {
+            val username = item.optString("username")
+            val password = item.optString("password")
+            AlertDialog.Builder(this)
+                .setTitle("Заполнить пароль?")
+                .setMessage("${origin}\nЛогин: ${username.ifBlank { "не указан" }}")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Заполнить") { _, _ ->
+                    if (secureOrigin() != origin) {
+                        toast("Страница изменилась — данные не заполнены")
+                        return@setPositiveButton
+                    }
+                    val script = """
+                        (function(){
+                          var u=${JSONObject.quote(username)}, p=${JSONObject.quote(password)};
+                          var fields=Array.from(document.querySelectorAll('input'));
+                          var pw=document.activeElement && document.activeElement.type==='password'
+                            ? document.activeElement : fields.find(function(x){return x.type==='password'});
+                          if(!pw) return;
+                          var form=pw.form || document;
+                          var user=Array.from(form.querySelectorAll('input')).find(function(x){
+                            return x!==pw && (x.autocomplete==='username' || x.type==='email');
+                          }) || Array.from(form.querySelectorAll('input')).find(function(x){
+                            return x!==pw && !['hidden','password','submit','button','checkbox','radio'].includes(x.type);
+                          });
+                          function setv(el,v){if(!el)return;var s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}
+                          setv(user,u);setv(pw,p);
+                        })();
+                    """.trimIndent()
+                    web.evaluateJavascript(script, null)
+                    toast("Данные заполнены")
+                }
+                .show()
+        }
+        if (items.size == 1) {
+            confirmFill(items.first())
+        } else {
+            val labels = items.map { it.optString("username").ifBlank { "Без логина" } }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("Выберите аккаунт")
+                .setItems(labels) { _, which -> confirmFill(items[which]) }
+                .setNegativeButton("Отмена", null)
+                .show()
+        }
+    }
+
+    private inner class PasswordBridge {
+        @JavascriptInterface
+        fun onSave(token: String?, username: String?, password: String?, origin: String?) {
+            runOnUiThread {
+                if (token != passwordBridgeToken || password == null || origin == null) return@runOnUiThread
+                val host = try { Uri.parse(origin).host?.lowercase() } catch (_: Exception) { null }
+                if (host == "accounts.google.com") {
+                    pendingGooglePassword = PendingGooglePassword(
+                        (username ?: "").take(512), password, origin, System.currentTimeMillis()
+                    )
+                } else {
+                    savePasswordCandidate(username ?: "", password, origin)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onFillRequest(token: String?) {
+            runOnUiThread { if (token == passwordBridgeToken) requestPasswordFill() }
+        }
+    }
+
+    private fun installPasswordObserver(view: WebView) {
+        val token = passwordBridgeToken
+        if (token.isBlank()) return
+        val script = """
+            (function(){
+              if(window.top!==window || window.__darkPasswordObserverInstalled) return;
+              var bridgeToken=${JSONObject.quote(token)};
+              window.__darkPasswordObserverInstalled=true;
+              var lastFill=0, lastSave=0;
+              function inspectAndOffer(form){
+                form=form && form.querySelector ? form : document;
+                var pw=form.querySelector('input[type="password"]') ||
+                  document.querySelector('input[type="password"]');
+                if(!pw || !pw.value || !window.DarkBrowserVault) return;
+                var now=Date.now();
+                if(now-lastSave<3000) return;
+                var scope=pw.form || form;
+                var fields=Array.from(scope.querySelectorAll('input'));
+                var user=fields.find(function(x){return x!==pw && (x.autocomplete==='username' || x.type==='email');}) ||
+                  fields.find(function(x){return x!==pw && !['hidden','password','submit','button','checkbox','radio'].includes(x.type);});
+                lastSave=now;
+                window.DarkBrowserVault.onSave(bridgeToken,user ? user.value : '',pw.value,location.origin);
+              }
+              document.addEventListener('submit',function(e){
+                inspectAndOffer(e.target);
+                setTimeout(function(){inspectAndOffer(e.target);},150);
+              },true);
+              document.addEventListener('click',function(e){
+                var target=e.target && e.target.closest ? e.target.closest('button,input[type="submit"],[role="button"]') : null;
+                if(!target) return;
+                var form=target.form || target.closest('form') || document;
+                inspectAndOffer(form);
+                setTimeout(function(){inspectAndOffer(form);},250);
+              },true);
+              document.addEventListener('focusin',function(e){
+                if(e.target && e.target.tagName==='INPUT' && e.target.type==='password'){
+                  var now=Date.now();
+                  if(now-lastFill>1800 && window.DarkBrowserVault){lastFill=now;window.DarkBrowserVault.onFillRequest(bridgeToken);}
+                }
+              },true);
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(script, null)
+    }
+
+    private fun showPasswords() {
+        val (d, box) = newSheet()
+        box.addView(tv("Менеджер паролей", 24f))
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this)
+        scroll.addView(holder)
+        box.addView(scroll, lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        fun render() {
+            holder.removeAllViews()
+            val items = try { readPasswords() } catch (_: Exception) {
+                holder.addView(tv("Не удалось расшифровать хранилище. Данные не удалены.", 14f, SUB))
+                return
+            }
+            if (items.isEmpty()) {
+                holder.addView(tv("Сохранённых паролей пока нет. На HTTPS-сайтах браузер предложит сохранить данные после входа или регистрации.", 14f, SUB))
+            }
+            items.forEach { item ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                    background = rounded(PANEL, 16, STROKE)
+                }
+                val origin = item.optString("origin")
+                val username = item.optString("username")
+                row.addView(tv(origin, 14f))
+                row.addView(tv(username.ifBlank { "Логин не указан" }, 12f, SUB), lp(MATCH, WRAP).apply { topMargin = dp(4) })
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(pillButton("Копировать", true) {
+                    try {
+                        val clip = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        clip.setPrimaryClip(ClipData.newPlainText("Пароль", item.optString("password")))
+                        toast("Пароль скопирован")
+                    } catch (_: Exception) { toast("Не удалось скопировать пароль") }
+                })
+                actions.addView(pillButton("Удалить", false) {
+                    try {
+                        val current = readPasswords()
+                        current.removeAll { it.optString("id") == item.optString("id") }
+                        writePasswords(current)
+                        render()
+                        toast("Запись удалена")
+                    } catch (_: Exception) { toast("Не удалось удалить запись") }
+                }, lp(WRAP, WRAP).apply { leftMargin = dp(8) })
+                row.addView(actions, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+                holder.addView(row, lp(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            }
+        }
+        render()
+        d.show()
     }
 
     // ---------- screens ----------
@@ -342,31 +657,39 @@ class MainActivity : Activity() {
         col.gravity = Gravity.CENTER_HORIZONTAL
         col.setPadding(dp(20), dp(16), dp(20), dp(20))
 
-        val label = tv("●  DARK BROWSER", 12f, SUB)
-        label.letterSpacing = 0.2f
-        col.addView(label, lp(MATCH, WRAP))
-
+        // iPhone-style lock-screen date above a large translucent clock.
         col.addView(spacer(1f))
+
+        val date = TextClock(this)
+        date.format24Hour = "EEE d MMM"
+        date.format12Hour = "EEE d MMM"
+        date.setTextLocale(Locale.getDefault())
+        date.gravity = Gravity.CENTER
+        date.textSize = 22f
+        date.letterSpacing = 0.015f
+        date.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        date.setTextColor(Color.argb(245, 255, 255, 255))
+        date.includeFontPadding = false
+        col.addView(date, lp(WRAP, WRAP).apply { bottomMargin = dp(12) })
 
         val clock = TextClock(this)
         clock.format24Hour = "HH:mm"
-        clock.format12Hour = "HH:mm"
-        clock.textSize = 84f
-        clock.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-        clock.setTextColor(Color.WHITE)
+        clock.format12Hour = "h:mm"
+        clock.setTextLocale(Locale.getDefault())
+        clock.gravity = Gravity.CENTER
+        clock.textAlignment = View.TEXT_ALIGNMENT_CENTER
+        clock.textSize = 120f
+        clock.letterSpacing = -0.06f
+        clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
+        clock.setTextColor(Color.argb(232, 255, 255, 255))
         clock.includeFontPadding = false
-        col.addView(clock, lp(WRAP, WRAP))
+        clock.setShadowLayer(dp(12).toFloat(), 0f, 0f, Color.argb(52, 255, 255, 255))
+        col.addView(clock, lp(MATCH, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
-        val date = TextClock(this)
-        date.format24Hour = "EEEE, d MMMM"
-        date.format12Hour = "EEEE, d MMMM"
-        date.textSize = 15f
-        date.letterSpacing = 0.08f
-        date.setTextColor(SUB)
-        col.addView(date, lp(WRAP, WRAP).apply { topMargin = dp(6) })
+        col.addView(spacer(1f))
 
         homeInput = makeInput()
-        col.addView(pill(homeInput), lp(MATCH, dp(58)).apply { topMargin = dp(32) })
+        col.addView(pill(homeInput), lp(MATCH, dp(58)).apply { topMargin = dp(26) })
 
         val sc = listOf(
             Triple("G", "Google", "https://www.google.com"),
@@ -400,7 +723,6 @@ class MainActivity : Activity() {
         col.addView(blockedText, lp(WRAP, WRAP).apply { topMargin = dp(32) })
 
         col.addView(spacer(1f))
-
         col.addView(menuCircle(), lp(dp(68), dp(68)))
         return col
     }
@@ -474,6 +796,7 @@ class MainActivity : Activity() {
     private fun setupWeb() {
         web.setBackgroundColor(BG)
         web.settings.javaScriptEnabled = true
+        web.addJavascriptInterface(PasswordBridge(), "DarkBrowserVault")
         web.settings.domStorageEnabled = true
         web.settings.builtInZoomControls = true
         web.settings.displayZoomControls = false
@@ -489,12 +812,29 @@ class MainActivity : Activity() {
         web.clipToOutline = true
         web.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                passwordBridgeToken = UUID.randomUUID().toString()
                 urlBar.setText(url)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 addHistory(view.title ?: url, url)
                 runScripts(view, url)
+                installPasswordObserver(view)
+                val pending = pendingGooglePassword
+                if (pending != null) {
+                    val age = System.currentTimeMillis() - pending.createdAt
+                    val destination = try { Uri.parse(url) } catch (_: Exception) { null }
+                    val host = destination?.host?.lowercase() ?: ""
+                    val path = destination?.path ?: ""
+                    val returnedToGoogleSearch = host in listOf("google.com", "www.google.com") &&
+                        (path == "/" || path.startsWith("/search"))
+                    if (age > 120_000L) {
+                        pendingGooglePassword = null
+                    } else if (returnedToGoogleSearch) {
+                        pendingGooglePassword = null
+                        savePasswordCandidate(pending.username, pending.password, pending.origin)
+                    }
+                }
             }
 
             override fun shouldInterceptRequest(
@@ -735,6 +1075,14 @@ class MainActivity : Activity() {
         window.navigationBarColor = BG
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         blockedCount.set(prefs.getInt("blocked", 0))
+        val updateFilter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(updateDownloadReceiver, updateFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(updateDownloadReceiver, updateFilter)
+        }
+        updateReceiverRegistered = true
 
         val root = FrameLayout(this)
         root.setBackgroundColor(BG)
@@ -750,6 +1098,14 @@ class MainActivity : Activity() {
         showHome()
         val data = intent?.dataString
         if (data != null) load(data)
+    }
+
+    override fun onDestroy() {
+        if (updateReceiverRegistered) {
+            try { unregisterReceiver(updateDownloadReceiver) } catch (_: Exception) {}
+            updateReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     override fun onPause() {
@@ -840,6 +1196,129 @@ class MainActivity : Activity() {
         return box
     }
 
+
+    // ---------- app updates ----------
+
+    private fun compareVersions(remote: String, local: String): Int {
+        fun parts(value: String) = value.trim().removePrefix("v").split(".")
+            .map { it.takeWhile { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+        val a = parts(remote)
+        val b = parts(local)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x.compareTo(y)
+        }
+        return 0
+    }
+
+    private fun checkForUpdates() {
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Проверка обновлений")
+            .setMessage("Подключаемся к GitHub…")
+            .setNegativeButton("Отмена", null)
+            .create()
+        progress.show()
+        Thread {
+            var message: String
+            var downloadUrl: String? = null
+            var remoteVersion = ""
+            try {
+                val connection = (URL("https://api.github.com/repos/dima2021prog-droid/Browzerdj/releases/latest")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 12000
+                    readTimeout = 12000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                }
+                try {
+                    if (connection.responseCode == 404) {
+                        message = "Пока нет опубликованных обновлений. Попробуйте позже."
+                    } else {
+                        if (connection.responseCode !in 200..299) error("GitHub вернул код ${connection.responseCode}")
+                        val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                        remoteVersion = json.optString("tag_name").removePrefix("v")
+                        val assets = json.optJSONArray("assets") ?: JSONArray()
+                        for (i in 0 until assets.length()) {
+                            val asset = assets.getJSONObject(i)
+                            if (asset.optString("name") == "app-release.apk") {
+                                downloadUrl = asset.optString("browser_download_url")
+                                break
+                            }
+                        }
+                        val localVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
+                        message = when {
+                            remoteVersion.isBlank() -> "Не удалось определить версию релиза."
+                            compareVersions(remoteVersion, localVersion) <= 0 -> "У вас установлена последняя версия ($localVersion)."
+                            downloadUrl.isNullOrBlank() -> "Найдена версия $remoteVersion, но APK ещё не прикреплён к релизу."
+                            else -> "Доступна версия $remoteVersion. Сейчас: $localVersion."
+                        }
+                    }
+                } finally { connection.disconnect() }
+            } catch (e: Exception) {
+                message = "Не удалось проверить обновления: ${e.message ?: "ошибка сети"}"
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                progress.dismiss()
+                val url = downloadUrl
+                if (url != null && remoteVersion.isNotBlank()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Доступно обновление")
+                        .setMessage(message)
+                        .setNegativeButton("Позже", null)
+                        .setPositiveButton("Скачать") { _, _ -> downloadUpdate(url, remoteVersion) }
+                        .show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Обновления")
+                        .setMessage(message)
+                        .setPositiveButton("ОК", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
+    private fun downloadUpdate(url: String, version: String) {
+        try {
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setTitle("Dark Browser $version")
+                .setDescription("Скачивание обновления")
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "dark-browser-update.apk")
+            updateDownloadId = (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            toast("Скачивание обновления началось")
+        } catch (e: Exception) {
+            toast("Не удалось начать скачивание: ${e.message}")
+        }
+    }
+
+    private fun installDownloadedUpdate(uri: Uri) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("Разрешение на установку")
+                .setMessage("Разрешите Dark Browser устанавливать обновления из этого источника, затем нажмите «Проверить обновления» ещё раз.")
+                .setPositiveButton("Настройки") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Отмена", null)
+                .show()
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("Не удалось открыть установщик: ${e.message}")
+        }
+    }
+
     private fun showMenu() {
         hideKeyboard(homeInput)
         val (d, box) = newSheet()
@@ -850,6 +1329,7 @@ class MainActivity : Activity() {
             MenuItem(android.R.drawable.ic_menu_add, "В закладки") { addBookmark() },
             MenuItem(android.R.drawable.ic_menu_recent_history, "История") { showList("История", "history") },
             MenuItem(android.R.drawable.ic_menu_search, "Поиск") { showFind() },
+            MenuItem(android.R.drawable.ic_lock_lock, "Пароли") { showPasswords() },
             MenuItem(android.R.drawable.ic_menu_share, "Поделиться") { shareCurrent() },
             MenuItem(android.R.drawable.ic_menu_delete, "Очистить") { clearAll() },
             MenuItem(android.R.drawable.ic_menu_rotate, "Обновить") {
@@ -857,7 +1337,8 @@ class MainActivity : Activity() {
             },
             MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() },
             MenuItem(android.R.drawable.ic_menu_manage, "Дополнения") { showScripts() },
-            MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() }
+            MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() },
+            MenuItem(android.R.drawable.ic_menu_upload, "Обновления") { checkForUpdates() }
         )
         var i = 0
         while (i < items.size) {
