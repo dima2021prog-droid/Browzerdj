@@ -724,7 +724,6 @@ class MainActivity : Activity() {
     private fun buildBrowse(): LinearLayout {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.addView(garland(42), lp(MATCH, dp(42)))
 
         urlBar = makeInput()
         col.addView(pill(urlBar), lp(MATCH, dp(52)).apply { setMargins(dp(10), dp(8), dp(10), dp(6)) })
