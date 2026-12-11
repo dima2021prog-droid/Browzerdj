@@ -75,7 +75,7 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Publish versioned GitHub Release
-        if: ${{ env.SIGNING_KEY_BASE64 != '' && env.SIGNING_STORE_PASSWORD != '' && env.SIGNING_KEY_ALIAS != '' && env.SIGNING_KEY_PASSWORD != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/feature-local-password-manager') || startsWith(github.ref, 'refs/tags/v')) }}
+        if: ${{ env.SIGNING_KEY_BASE64 != '' && env.SIGNING_STORE_PASSWORD != '' && env.SIGNING_KEY_ALIAS != '' && env.SIGNING_KEY_PASSWORD != '' && ((github.event_name == 'push' && (github.ref == 'refs/heads/feature-local-password-manager' || github.ref == 'refs/heads/feature/biometric-home-customization-1.0.7')) || startsWith(github.ref, 'refs/tags/v')) }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.name }}
