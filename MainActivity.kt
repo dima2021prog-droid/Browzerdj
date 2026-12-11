@@ -946,8 +946,8 @@ class MainActivity : FragmentActivity() {
         col.addView(spacer(1f))
 
         val date = TextClock(this)
-        date.format24Hour = "EEE d MMM"
-        date.format12Hour = "EEE d MMM"
+        date.format24Hour = prefs.getString("home_date_format", "EEE d MMM")
+        date.format12Hour = prefs.getString("home_date_format", "EEE d MMM")
         date.setTextLocale(Locale.getDefault())
         date.gravity = Gravity.CENTER
         date.textSize = 22f
@@ -959,15 +959,15 @@ class MainActivity : FragmentActivity() {
         col.addView(date, lp(WRAP, WRAP).apply { bottomMargin = dp(12) })
 
         val clock = TextClock(this)
-        clock.format24Hour = "HH:mm"
-        clock.format12Hour = "h:mm"
+        clock.format24Hour = if (prefs.getString("home_clock_format", "24") == "12") "h:mm a" else "HH:mm"
+        clock.format12Hour = "h:mm a"
         clock.setTextLocale(Locale.getDefault())
         clock.gravity = Gravity.CENTER
         clock.textAlignment = View.TEXT_ALIGNMENT_CENTER
-        clock.textSize = 120f
+        clock.textSize = prefs.getInt("home_clock_size", 120).coerceIn(64, 220).toFloat()
         clock.letterSpacing = -0.06f
         clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-        clock.setTextColor(Color.argb(232, 255, 255, 255))
+        clock.setTextColor(try { Color.parseColor(prefs.getString("home_clock_color", "#75F3EF")) } catch (_: Exception) { Color.parseColor("#75F3EF") })
         clock.includeFontPadding = false
         clock.setShadowLayer(dp(12).toFloat(), 0f, 0f, Color.argb(52, 255, 255, 255))
         clock.visibility = if (prefs.getBoolean("home_show_clock", true)) View.VISIBLE else View.GONE
