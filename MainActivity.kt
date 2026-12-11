@@ -75,6 +75,99 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : FragmentActivity() {
 
+    private val PASSWORD_IMPORT_REQUEST = 7201
+
+    private fun parsePasswordCsv(text: String): List<JSONObject> {
+        val rows = mutableListOf<List<String>>()
+        var row = mutableListOf<String>()
+        val cell = StringBuilder()
+        var quoted = false
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c == '"' && quoted && i + 1 < text.length && text[i + 1] == '"' -> { cell.append('"'); i++ }
+                c == '"' -> quoted = !quoted
+                (c == ',' || c == ';' || c == '\\t') && !quoted -> { row.add(cell.toString()); cell.setLength(0) }
+                (c == '\\n' || c == '\\r') && !quoted -> {
+                    row.add(cell.toString()); cell.setLength(0)
+                    if (row.any { it.isNotBlank() }) rows.add(row)
+                    row = mutableListOf()
+                    if (c == '\\r' && i + 1 < text.length && text[i + 1] == '\\n') i++
+                }
+                else -> cell.append(c)
+            }
+            i++
+        }
+        row.add(cell.toString())
+        if (row.any { it.isNotBlank() }) rows.add(row)
+        if (rows.size < 2) return emptyList()
+        val headers = rows.first().map { it.trim().removePrefix("\\uFEFF").lowercase(Locale.ROOT) }
+        fun col(vararg names: String) = headers.indexOfFirst { it in names }
+        val urlCol = col("url", "website", "origin", "site", "hostname")
+        val userCol = col("username", "user name", "login", "user", "email")
+        val passCol = col("password", "pass")
+        if (urlCol < 0 || userCol < 0 || passCol < 0) return emptyList()
+        val out = mutableListOf<JSONObject>()
+        for (r in rows.drop(1)) {
+            val rawUrl = r.getOrNull(urlCol)?.trim().orEmpty()
+            val username = r.getOrNull(userCol)?.trim().orEmpty().take(512)
+            val password = r.getOrNull(passCol).orEmpty()
+            if (rawUrl.isBlank() || password.isBlank() || password.length > 4096) continue
+            try {
+                val normalized = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+                val uri = Uri.parse(normalized)
+                val host = uri.host ?: continue
+                if (uri.scheme != "https") continue
+                val origin = "https://" + host.lowercase(Locale.ROOT) +
+                    if (uri.port != -1 && uri.port != 443) ":\u0024{uri.port}" else ""
+                out.add(JSONObject().put("origin", origin).put("username", username).put("password", password))
+            } catch (_: Exception) { }
+        }
+        return out
+    }
+
+    private fun importPasswordsCsv(uri: Uri) {
+        try {
+            val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: throw IllegalStateException("Не удалось прочитать файл")
+            val imported = parsePasswordCsv(text)
+            if (imported.isEmpty()) {
+                toast("Не удалось распознать CSV. Нужны столбцы URL, username и password.")
+                return
+            }
+            val current = readPasswords()
+            var added = 0
+            var updated = 0
+            imported.forEach { incoming ->
+                val index = current.indexOfFirst {
+                    it.optString("origin") == incoming.optString("origin") &&
+                    it.optString("username") == incoming.optString("username")
+                }
+                val item = JSONObject()
+                    .put("id", if (index >= 0) current[index].optString("id") else UUID.randomUUID().toString())
+                    .put("origin", incoming.optString("origin"))
+                    .put("username", incoming.optString("username"))
+                    .put("password", incoming.optString("password"))
+                if (index >= 0) { current[index] = item; updated++ } else { current.add(0, item); added++ }
+            }
+            writePasswords(current)
+            toast("Импортировано: $added, обновлено: $updated")
+        } catch (_: Exception) {
+            toast("Ошибка импорта. Проверьте CSV-файл.")
+        }
+    }
+
+    private fun choosePasswordImportFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/csv", "application/csv", "application/vnd.ms-excel", "text/comma-separated-values"))
+        }
+        startActivityForResult(intent, PASSWORD_IMPORT_REQUEST)
+    }
+
+
     private class MenuItem(val icon: Int, val label: String, val action: () -> Unit)
 
     private class Dl(val id: Long, val title: String, val status: Int, val done: Long, val total: Long)
@@ -523,6 +616,9 @@ class MainActivity : FragmentActivity() {
     private fun showPasswords() {
         val (d, box) = newSheet()
         box.addView(tv("Менеджер паролей", 24f))
+        box.addView(pillButton("Импорт из Google / Яндекс (CSV)", true) {
+            choosePasswordImportFile()
+        }, lp(MATCH, WRAP).apply { topMargin = dp(10) })
         val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this)
         scroll.addView(holder)
@@ -1307,6 +1403,14 @@ class MainActivity : FragmentActivity() {
         showHome()
         val data = intent?.dataString
         if (data != null) load(data)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PASSWORD_IMPORT_REQUEST && resultCode == RESULT_OK) {
+            data?.data?.let { importPasswordsCsv(it) }
+        }
     }
 
     override fun onStart() {
