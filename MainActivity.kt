@@ -966,7 +966,7 @@ class MainActivity : FragmentActivity() {
         clock.textAlignment = View.TEXT_ALIGNMENT_CENTER
         clock.textSize = prefs.getInt("home_clock_size", 180).coerceIn(64, 220).toFloat()
         clock.letterSpacing = -0.06f
-        clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
+        clock.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         clock.setTextColor(try { Color.parseColor(prefs.getString("home_clock_color", "#FFFFFF")) } catch (_: Exception) { Color.parseColor("#FFFFFF") })
         clock.includeFontPadding = false
         clock.setShadowLayer(dp(16).toFloat(), 0f, 0f, Color.argb(62, 255, 255, 255))
