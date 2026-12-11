@@ -102,7 +102,7 @@ class MainActivity : FragmentActivity() {
         row.add(cell.toString())
         if (row.any { it.isNotBlank() }) rows.add(row)
         if (rows.size < 2) return emptyList()
-        val headers = rows.first().map { it.trim().removePrefix("\\uFEFF").lowercase(Locale.ROOT) }
+        val headers = rows.first().map { it.trim().trimStart('\uFEFF').lowercase(Locale.ROOT) }
         fun col(vararg names: String) = headers.indexOfFirst { it in names }
         val urlCol = col("url", "website", "origin", "site", "hostname")
         val userCol = col("username", "user name", "login", "user", "email")
