@@ -1835,6 +1835,14 @@ class MainActivity : FragmentActivity() {
 
         val colors = arrayOf("Чёрный", "Тёмно-синий", "Графитовый")
         val colorValues = arrayOf("#000000", "#071426", "#202124")
+        box.addView(pillButton("Установить свои обои", true) { chooseHomeWallpaper() },
+            lp(MATCH, WRAP).apply { topMargin = dp(12) })
+        box.addView(pillButton("Сбросить обои", false) {
+            prefs.edit().remove("home_wallpaper_uri").apply()
+            refreshHomeScreen()
+            toast("Обои сброшены")
+        }, lp(MATCH, WRAP).apply { topMargin = dp(8) })
+
         val colorButton = pillButton("Цвет фона", false) {
             AlertDialog.Builder(this)
                 .setTitle("Фон главного экрана")
