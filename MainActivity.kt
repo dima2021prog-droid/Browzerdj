@@ -1749,49 +1749,91 @@ class MainActivity : FragmentActivity() {
         hideKeyboard(homeInput)
         val (d, box) = newSheet()
         box.addView(tv("Меню", 28f))
+        box.addView(tv("Всё по папкам — ничего лишнего", 13f, SUB),
+            lp(MATCH, WRAP).apply { topMargin = dp(4) })
 
-        val items = listOf(
-            MenuItem(android.R.drawable.btn_star_big_on, "Закладки") { showList("Закладки", "bookmarks") },
-            MenuItem(android.R.drawable.ic_menu_add, "В закладки") { addBookmark() },
-            MenuItem(android.R.drawable.ic_menu_recent_history, "История") { showList("История", "history") },
-            MenuItem(android.R.drawable.ic_menu_search, "Поиск") { showFind() },
-            MenuItem(android.R.drawable.ic_lock_lock, "Пароли") { showPasswords() },
-            MenuItem(android.R.drawable.ic_menu_share, "Поделиться") { shareCurrent() },
-            MenuItem(android.R.drawable.ic_menu_delete, "Очистить") { clearAll() },
-            MenuItem(android.R.drawable.ic_menu_rotate, "Обновить") {
-                if (browseView.visibility == View.VISIBLE) web.reload()
+        val folders = listOf(
+            MenuItem(android.R.drawable.ic_menu_agenda, "Библиотека") {
+                showMenuFolder("Библиотека", listOf(
+                    MenuItem(android.R.drawable.btn_star_big_on, "Закладки") { showList("Закладки", "bookmarks") },
+                    MenuItem(android.R.drawable.ic_menu_add, "В закладки") { addBookmark() },
+                    MenuItem(android.R.drawable.ic_menu_recent_history, "История") { showList("История", "history") },
+                    MenuItem(android.R.drawable.ic_lock_lock, "Пароли") { showPasswords() },
+                    MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() }
+                ))
             },
-            MenuItem(android.R.drawable.stat_sys_download, "Загрузки") { showDownloads() },
-            MenuItem(android.R.drawable.ic_menu_manage, "Дополнения") { showScripts() },
-            MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() },
-            MenuItem(android.R.drawable.ic_menu_upload, "Обновления") { checkForUpdates() },
-            MenuItem(android.R.drawable.ic_menu_preferences, "Главный экран") { showHomeCustomization() },
-            MenuItem(android.R.drawable.ic_lock_lock, "Отпечаток") { showBiometricSettings() }
+            MenuItem(android.R.drawable.ic_menu_manage, "Настройки") {
+                showSettingsFolder()
+            },
+            MenuItem(android.R.drawable.ic_menu_preferences, "Инструменты") {
+                showMenuFolder("Инструменты", listOf(
+                    MenuItem(android.R.drawable.ic_menu_search, "Поиск по странице") { showFind() },
+                    MenuItem(android.R.drawable.ic_menu_share, "Поделиться") { shareCurrent() },
+                    MenuItem(android.R.drawable.ic_menu_delete, "Очистить данные") { clearAll() },
+                    MenuItem(android.R.drawable.ic_menu_rotate, "Обновить сайт") {
+                        if (browseView.visibility == View.VISIBLE) web.reload()
+                    },
+                    MenuItem(android.R.drawable.ic_menu_compass, "Главная") { showHome() }
+                ))
+            },
+            MenuItem(android.R.drawable.ic_menu_more, "Дополнения") { showScripts() }
         )
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        for (item in folders) row.addView(iconButton(item, d), lp(0, WRAP, 1f))
+        box.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(22) })
+        d.show()
+    }
+
+    private fun showMenuFolder(title: String, items: List<MenuItem>) {
+        val (d, box) = newSheet()
+        box.addView(tv(title, 25f))
         var i = 0
         while (i < items.size) {
             val row = LinearLayout(this)
             row.orientation = LinearLayout.HORIZONTAL
-            for (j in 0 until 4) {
+            for (j in 0 until 3) {
                 val item = items.getOrNull(i + j)
                 if (item == null) row.addView(View(this), lp(0, 1, 1f))
                 else row.addView(iconButton(item, d), lp(0, WRAP, 1f))
             }
             box.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(18) })
-            i += 4
+            i += 3
+        }
+        d.show()
+    }
+
+    private fun showSettingsFolder() {
+        val (d, box) = newSheet()
+        box.addView(tv("Настройки", 25f))
+        val items = listOf(
+            MenuItem(android.R.drawable.ic_menu_gallery, "Внешний вид") { showHomeCustomization() },
+            MenuItem(android.R.drawable.ic_menu_upload, "Обновления") { checkForUpdates() },
+            MenuItem(android.R.drawable.ic_lock_lock, "Отпечаток") { showBiometricSettings() },
+            MenuItem(android.R.drawable.ic_menu_search, "Поисковик") { showEngines(d) }
+        )
+        var i = 0
+        while (i < items.size) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            for (j in 0 until 2) {
+                val item = items.getOrNull(i + j)
+                if (item == null) row.addView(View(this), lp(0, 1, 1f))
+                else row.addView(iconButton(item, d), lp(0, WRAP, 1f))
+            }
+            box.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(18) })
+            i += 2
         }
 
         fun pair(a: View, b: View) {
-            val r = LinearLayout(this)
-            r.orientation = LinearLayout.HORIZONTAL
-            r.addView(a, lp(0, WRAP, 1f).apply { rightMargin = dp(5) })
-            r.addView(b, lp(0, WRAP, 1f).apply { leftMargin = dp(5) })
-            box.addView(r, lp(MATCH, WRAP).apply { topMargin = dp(10) })
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.addView(a, lp(0, WRAP, 1f).apply { rightMargin = dp(5) })
+            row.addView(b, lp(0, WRAP, 1f).apply { leftMargin = dp(5) })
+            box.addView(row, lp(MATCH, WRAP).apply { topMargin = dp(12) })
         }
-
-        val spaceTop = View(this)
-        box.addView(spaceTop, lp(MATCH, dp(8)))
-
+        box.addView(tv("Быстрые переключатели", 14f, SUB),
+            lp(MATCH, WRAP).apply { topMargin = dp(22) })
         pair(
             tile("БЛОК ТРЕКЕРОВ", { if (blockTrackers) "ВКЛ" else "ВЫКЛ" }, { blockTrackers }) {
                 blockTrackers = !blockTrackers
