@@ -967,7 +967,7 @@ class MainActivity : FragmentActivity() {
         clock.textSize = prefs.getInt("home_clock_size", 120).coerceIn(64, 220).toFloat()
         clock.letterSpacing = -0.06f
         clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-        clock.setTextColor(try { Color.parseColor(prefs.getString("home_clock_color", "#75F3EF")) } catch (_: Exception) { Color.parseColor("#75F3EF") })
+        clock.setTextColor(try { Color.parseColor(prefs.getString("home_clock_color", "#FFFFFF")) } catch (_: Exception) { Color.parseColor("#FFFFFF") })
         clock.includeFontPadding = false
         clock.setShadowLayer(dp(12).toFloat(), 0f, 0f, Color.argb(52, 255, 255, 255))
         clock.visibility = if (prefs.getBoolean("home_show_clock", true)) View.VISIBLE else View.GONE
