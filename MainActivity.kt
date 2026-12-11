@@ -964,7 +964,16 @@ class MainActivity : FragmentActivity() {
         clock.setTextLocale(Locale.getDefault())
         clock.gravity = Gravity.CENTER
         clock.textAlignment = View.TEXT_ALIGNMENT_CENTER
-        clock.textSize = prefs.getInt("home_clock_size", 180).coerceIn(64, 220).toFloat()
+        // Keep the digital clock on one line on narrow Android screens.
+        clock.setSingleLine(true)
+        clock.maxLines = 1
+        clock.includeFontPadding = false
+        val configuredClockSize = prefs.getInt("home_clock_size", 180).coerceIn(64, 220).toFloat()
+        val availableClockWidthDp = resources.displayMetrics.widthPixels /
+            resources.displayMetrics.density - 40f
+        val clockWidthFactor = if (prefs.getString("home_clock_format", "24") == "12") 4.2f else 3.15f
+        val fittedClockSize = (availableClockWidthDp / clockWidthFactor).coerceAtLeast(48f)
+        clock.textSize = minOf(configuredClockSize, fittedClockSize)
         clock.letterSpacing = -0.06f
         clock.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         clock.setTextColor(try { Color.parseColor(prefs.getString("home_clock_color", "#FFFFFF")) } catch (_: Exception) { Color.parseColor("#FFFFFF") })
