@@ -950,9 +950,9 @@ class MainActivity : FragmentActivity() {
         date.format12Hour = prefs.getString("home_date_format", "EEE d MMM")
         date.setTextLocale(Locale.getDefault())
         date.gravity = Gravity.CENTER
-        date.textSize = 22f
+        date.textSize = 24f
         date.letterSpacing = 0.015f
-        date.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        date.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         date.setTextColor(Color.argb(245, 255, 255, 255))
         date.includeFontPadding = false
         date.visibility = if (prefs.getBoolean("home_show_date", true)) View.VISIBLE else View.GONE
@@ -964,12 +964,12 @@ class MainActivity : FragmentActivity() {
         clock.setTextLocale(Locale.getDefault())
         clock.gravity = Gravity.CENTER
         clock.textAlignment = View.TEXT_ALIGNMENT_CENTER
-        clock.textSize = prefs.getInt("home_clock_size", 120).coerceIn(64, 220).toFloat()
+        clock.textSize = prefs.getInt("home_clock_size", 180).coerceIn(64, 220).toFloat()
         clock.letterSpacing = -0.06f
         clock.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
         clock.setTextColor(try { Color.parseColor(prefs.getString("home_clock_color", "#FFFFFF")) } catch (_: Exception) { Color.parseColor("#FFFFFF") })
         clock.includeFontPadding = false
-        clock.setShadowLayer(dp(12).toFloat(), 0f, 0f, Color.argb(52, 255, 255, 255))
+        clock.setShadowLayer(dp(16).toFloat(), 0f, 0f, Color.argb(62, 255, 255, 255))
         clock.visibility = if (prefs.getBoolean("home_show_clock", true)) View.VISIBLE else View.GONE
         col.addView(clock, lp(MATCH, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
