@@ -27,6 +27,8 @@ import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
@@ -76,6 +78,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class MainActivity : FragmentActivity() {
 
     private val PASSWORD_IMPORT_REQUEST = 7201
+    private val WALLPAPER_PICK_REQUEST = 7202
 
     private fun parsePasswordCsv(text: String): List<JSONObject> {
         val clean = text.removePrefix("\uFEFF")
@@ -940,7 +943,16 @@ class MainActivity : FragmentActivity() {
         col.orientation = LinearLayout.VERTICAL
         col.gravity = Gravity.CENTER_HORIZONTAL
         col.setPadding(dp(20), dp(16), dp(20), dp(20))
-        col.setBackgroundColor(homeBackground)
+        val wallpaperUri = prefs.getString("home_wallpaper_uri", null)
+        val wallpaperBitmap = wallpaperUri?.let { uriString ->
+            try { contentResolver.openInputStream(Uri.parse(uriString))?.use { BitmapFactory.decodeStream(it) } }
+            catch (_: Exception) { null }
+        }
+        if (wallpaperBitmap != null) {
+            col.background = BitmapDrawable(resources, wallpaperBitmap).apply { gravity = Gravity.FILL }
+        } else {
+            col.setBackgroundColor(homeBackground)
+        }
 
         // Customizable date and clock.
         col.addView(spacer(1f))
@@ -1427,6 +1439,8 @@ class MainActivity : FragmentActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == PASSWORD_IMPORT_REQUEST && resultCode == RESULT_OK) {
             data?.data?.let { importPasswordsCsv(it) }
+        } else if (requestCode == WALLPAPER_PICK_REQUEST && resultCode == RESULT_OK) {
+            data?.data?.let { showWallpaperPreview(it) }
         }
     }
 
@@ -1866,6 +1880,45 @@ class MainActivity : FragmentActivity() {
         box.addView(pillButton("Готово", false) { d.dismiss() },
             lp(MATCH, WRAP).apply { topMargin = dp(8) })
         d.show()
+    }
+
+    private fun chooseHomeWallpaper() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try { startActivityForResult(intent, WALLPAPER_PICK_REQUEST) }
+        catch (_: Exception) { toast("Не удалось открыть галерею") }
+    }
+
+    private fun showWallpaperPreview(uri: Uri) {
+        val bitmap = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val sample = BitmapFactory.Options().apply {
+                inSampleSize = maxOf(1, minOf(bounds.outWidth / 1200, bounds.outHeight / 2000))
+            }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, sample) }
+        } catch (_: Exception) { null }
+        if (bitmap == null) { toast("Не удалось открыть изображение"); return }
+        val preview = ImageView(this).apply {
+            setImageBitmap(bitmap)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(4))
+            addView(preview, lp(MATCH, dp(300)))
+        }
+        AlertDialog.Builder(this).setTitle("Предпросмотр обоев").setView(container)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Установить") { _, _ ->
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+                prefs.edit().putString("home_wallpaper_uri", uri.toString()).apply()
+                refreshHomeScreen()
+                toast("Обои установлены")
+            }.show()
     }
 
     private fun editHomeShortcut() {
