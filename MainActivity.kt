@@ -88,12 +88,12 @@ class MainActivity : FragmentActivity() {
             when {
                 c == '"' && quoted && i + 1 < text.length && text[i + 1] == '"' -> { cell.append('"'); i++ }
                 c == '"' -> quoted = !quoted
-                (c == ',' || c == ';' || c == '\\t') && !quoted -> { row.add(cell.toString()); cell.setLength(0) }
-                (c == '\\n' || c == '\\r') && !quoted -> {
+                (c == ',' || c == ';' || c.code == 9) && !quoted -> { row.add(cell.toString()); cell.setLength(0) }
+                (c.code == 10 || c.code == 13) && !quoted -> {
                     row.add(cell.toString()); cell.setLength(0)
                     if (row.any { it.isNotBlank() }) rows.add(row)
                     row = mutableListOf()
-                    if (c == '\\r' && i + 1 < text.length && text[i + 1] == '\\n') i++
+                    if (c.code == 13 && i + 1 < text.length && text[i + 1].code == 10) i++
                 }
                 else -> cell.append(c)
             }
