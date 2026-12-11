@@ -78,22 +78,30 @@ class MainActivity : FragmentActivity() {
     private val PASSWORD_IMPORT_REQUEST = 7201
 
     private fun parsePasswordCsv(text: String): List<JSONObject> {
+        val clean = text.removePrefix("\uFEFF")
+        val firstLine = clean.substringBefore('\n')
+        val delimiter = when {
+            firstLine.count { it == ';' } > firstLine.count { it == ',' } &&
+                firstLine.count { it == ';' } >= firstLine.count { it == '\t' } -> ';'
+            firstLine.count { it == '\t' } > firstLine.count { it == ',' } -> '\t'
+            else -> ','
+        }
         val rows = mutableListOf<List<String>>()
         var row = mutableListOf<String>()
         val cell = StringBuilder()
         var quoted = false
         var i = 0
-        while (i < text.length) {
-            val c = text[i]
+        while (i < clean.length) {
+            val c = clean[i]
             when {
-                c == '"' && quoted && i + 1 < text.length && text[i + 1] == '"' -> { cell.append('"'); i++ }
+                c == '"' && quoted && i + 1 < clean.length && clean[i + 1] == '"' -> { cell.append('"'); i++ }
                 c == '"' -> quoted = !quoted
-                (c == ',' || c == ';' || c.code == 9) && !quoted -> { row.add(cell.toString()); cell.setLength(0) }
+                c == delimiter && !quoted -> { row.add(cell.toString()); cell.setLength(0) }
                 (c.code == 10 || c.code == 13) && !quoted -> {
                     row.add(cell.toString()); cell.setLength(0)
                     if (row.any { it.isNotBlank() }) rows.add(row)
                     row = mutableListOf()
-                    if (c.code == 13 && i + 1 < text.length && text[i + 1].code == 10) i++
+                    if (c.code == 13 && i + 1 < clean.length && clean[i + 1].code == 10) i++
                 }
                 else -> cell.append(c)
             }
@@ -120,7 +128,7 @@ class MainActivity : FragmentActivity() {
                 val host = uri.host ?: continue
                 if (uri.scheme != "https") continue
                 val origin = "https://" + host.lowercase(Locale.ROOT) +
-                    if (uri.port != -1 && uri.port != 443) ":\u0024{uri.port}" else ""
+                    if (uri.port != -1 && uri.port != 443) ":\${uri.port}" else ""
                 out.add(JSONObject().put("origin", origin).put("username", username).put("password", password))
             } catch (_: Exception) { }
         }
